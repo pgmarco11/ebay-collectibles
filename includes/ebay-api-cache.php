@@ -42,15 +42,57 @@ function tcs_get_cached_ebay_item_xml($item_id) {
             'body' => $body, 'timeout' => 15,
         ]);
         if (is_wp_error($response)) {
+            error_log('TCS eBay GetItem request failed: ' . wp_json_encode([
+                'item_id' => $item_id,
+                'code' => $response->get_error_code(),
+                'message' => str_replace(
+                    $token,
+                    '[redacted]',
+                    $response->get_error_message()
+                ),
+            ]));
             set_transient($key, ['error' => $response->get_error_message()], MINUTE_IN_SECONDS);
             return $response;
         }
         $raw = wp_remote_retrieve_body($response);
         $xml = TCS_Ebay_API_Client::parse_xml($raw);
-        if (wp_remote_retrieve_response_code($response) !== 200 || is_wp_error($xml) ||
+        if (
+            wp_remote_retrieve_response_code($response) !== 200 || is_wp_error($xml) ||
             !in_array((string) $xml->Ack, ['Success', 'Warning'], true) || !isset($xml->Item)) {
+
+            $details = [
+                'item_id' => $item_id,
+                'http_status' => wp_remote_retrieve_response_code($response),
+                'ack' => is_wp_error($xml) ? '' : (string) $xml->Ack,
+                'xml_error' => is_wp_error($xml)
+                        ? $xml->get_error_message()
+                        : '',
+                'errors' => [],
+            ];
+                
+            if (!is_wp_error($xml)) {
+                foreach ($xml->Errors as $api_error) {
+                    $details['errors'][] = [
+                        'code' => (string) $api_error->ErrorCode,
+                        'severity' => (string) $api_error->SeverityCode,
+                        'message' => str_replace(
+                                $token,
+                                '[redacted]',
+                                (string) $api_error->ShortMessage
+                                    . ' '
+                                    . (string) $api_error->LongMessage
+                        ),
+                    ];
+                }
+            }
+                
+            error_log(
+                    'TCS eBay GetItem failed: ' . wp_json_encode($details)
+            );
+
             $error = new WP_Error('tcs_ebay_item_failed', 'eBay could not return this item. Try again later.');
             set_transient($key, ['error' => $error->get_error_message()], MINUTE_IN_SECONDS);
+            
             return $error;
         }
         $auction = in_array((string) $xml->Item->ListingType, ['Chinese', 'Auction'], true);
