@@ -24,6 +24,8 @@ function ebay_load_env_file($file_path) {
 }
 
 // Load env variables
+global $env_ebay;
+
 $env_file = plugin_dir_path(__FILE__) . 'ebay.env';
 $env_ebay = ebay_load_env_file($env_file);
 
@@ -167,6 +169,7 @@ function ebay_admin_notices() {
     }
 }
 add_action('admin_notices', 'ebay_admin_notices');
+
 function get_ebay_oauth_token() {
     global $env_ebay;
     $cached = get_transient('ebay_oauth_token');
@@ -200,6 +203,168 @@ function get_ebay_oauth_token() {
         $margin = min(300, max(1, (int) floor($lifetime / 10)));
         set_transient('ebay_oauth_token', $body['access_token'], max(1, $lifetime - $margin));
         return $body['access_token'];
+    } finally {
+        TCS_Ebay_API_Client::release_lock($lock, $owner);
+    }
+}
+
+/**
+ * Generate a stable identifier for the configured
+ * eBay seller authorization.
+ */
+function tcs_ebay_seller_auth_key() {
+    global $env_ebay;
+
+    return hash('sha256', wp_json_encode([
+        $env_ebay['EBAY_PRODUCTION_APPID'] ?? '',
+        $env_ebay['EBAY_SELLER_REFRESH_TOKEN'] ?? '',
+        $env_ebay['EBAY_SELLER_SCOPE'] ?? '',
+    ]));
+}
+
+/**
+ * Retrieve and cache an OAuth user access token
+ * for eBay Trading API requests.
+ *
+ * @return string|false
+ */
+function tcs_get_ebay_seller_oauth_token() {
+    global $env_ebay;
+
+    $client_id = $env_ebay['EBAY_PRODUCTION_APPID'] ?? '';
+    $secret = $env_ebay['EBAY_CLIENT_SECRET'] ?? '';
+    $refresh_token = $env_ebay['EBAY_SELLER_REFRESH_TOKEN'] ?? '';
+    $scope = $env_ebay['EBAY_SELLER_SCOPE'] ?? '';
+
+    if (
+        $client_id === '' ||
+        $secret === '' ||
+        $refresh_token === ''
+    ) {
+        error_log('TCS eBay: Missing seller OAuth credentials.');
+        return false;
+    }
+
+    $auth_key = tcs_ebay_seller_auth_key();
+
+    $cache_key = 'tcs_ebay_seller_oauth_' . $auth_key;
+    $failure_key = 'tcs_ebay_seller_oauth_fail_' . $auth_key;
+
+    $cached = get_transient($cache_key);
+
+    if (is_string($cached) && $cached !== '') {
+        return $cached;
+    }
+
+    if (get_transient($failure_key)) {
+        return false;
+    }
+
+    $lock = 'tcs_ebay_seller_oauth_lock_' . $auth_key;
+
+    $owner = TCS_Ebay_API_Client::acquire_lock($lock);
+
+    if (!$owner) {
+        return false;
+    }
+
+    try {
+        $cached = get_transient($cache_key);
+
+        if (is_string($cached) && $cached !== '') {
+            return $cached;
+        }
+
+        if (get_transient($failure_key)) {
+            return false;
+        }
+
+        $body = [
+            'grant_type'    => 'refresh_token',
+            'refresh_token' => $refresh_token,
+        ];
+
+        if ($scope !== '') {
+            $body['scope'] = $scope;
+        }
+
+        $response = TCS_Ebay_API_Client::request(
+            'oauth',
+            'https://api.ebay.com/identity/v1/oauth2/token',
+            [
+                'method' => 'POST',
+                'headers' => [
+                    'Authorization' => 'Basic ' .
+                        base64_encode($client_id . ':' . $secret),
+                    'Content-Type' =>
+                        'application/x-www-form-urlencoded',
+                ],
+                'body' => $body,
+                'timeout' => 10,
+            ]
+        );
+
+        if (is_wp_error($response)) {
+            error_log(
+                'TCS eBay: Seller OAuth request failed. Error code: ' .
+                $response->get_error_code()
+            );
+
+            set_transient(
+                $failure_key,
+                true,
+                MINUTE_IN_SECONDS
+            );
+
+            return false;
+        }
+
+        $status = wp_remote_retrieve_response_code($response);
+
+        $data = json_decode(
+            wp_remote_retrieve_body($response),
+            true
+        );
+
+        $lifetime = (int) ($data['expires_in'] ?? 0);
+
+        if (
+            $status !== 200 ||
+            !is_string($data['access_token'] ?? null) ||
+            empty($data['access_token']) ||
+            $lifetime <= 1
+        ) {
+            error_log(
+                'TCS eBay: Seller OAuth failed. HTTP status: ' .
+                $status .
+                ' | OAuth error: ' .
+                sanitize_key($data['error'] ?? 'unknown')
+            );
+
+            set_transient(
+                $failure_key,
+                true,
+                MINUTE_IN_SECONDS
+            );
+
+            return false;
+        }
+
+        $margin = min(
+            300,
+            max(1, (int) floor($lifetime / 10))
+        );
+
+        set_transient(
+            $cache_key,
+            $data['access_token'],
+            max(1, $lifetime - $margin)
+        );
+
+        delete_transient($failure_key);
+
+        return $data['access_token'];
+
     } finally {
         TCS_Ebay_API_Client::release_lock($lock, $owner);
     }

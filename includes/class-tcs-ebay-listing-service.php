@@ -3,49 +3,49 @@ defined('ABSPATH') || exit;
 
 /** Owns ebay listing service behavior; legacy function entry points delegate here. */
 class TCS_Ebay_Listing_Service {
+
     public function user_info($username) {
         if (empty($username) || !is_string($username)) {
             return ['feedbackPercent' => null, 'registrationDate' => null];
         }
 
-        global $env_ebay;
+        $cache_key = 'ebay_user_v2_' . md5(
+            $username . ':' . tcs_ebay_seller_auth_key()
+        );
 
-        $cache_key = 'ebay_user_' . sanitize_key($username);
         $cached = get_transient($cache_key);
         if ($cached !== false) {
             return $cached;
         }
 
-        $dev_id  = $env_ebay['EBAY_DEV_ID'] ?? '';
-        $app_id  = $env_ebay['EBAY_PRODUCTION_APPID'] ?? '';
-        $cert_id = $env_ebay['EBAY_CLIENT_SECRET'] ?? '';
-        $token   = $env_ebay['EBAY_AUTH_TOKEN'] ?? '';
+        $token = tcs_get_ebay_seller_oauth_token();
 
-        if (empty($dev_id) || empty($app_id) || empty($cert_id) || empty($token)) {
-            error_log('eBay User Info: Missing API credentials.');
-            return ['feedbackPercent' => null, 'registrationDate' => null];
+        if (!$token) {
+            error_log('eBay User Info: Seller OAuth token unavailable.');
+        
+            return [
+                'feedbackPercent' => null,
+                'registrationDate' => null,
+            ];
         }
 
+        $escaped_username = esc_xml($username);
+
         $xml = <<<XML
-<?xml version="1.0" encoding="utf-8"?>
-<GetUserRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>{$token}</eBayAuthToken>
-  </RequesterCredentials>
-  <UserID>{$username}</UserID>
-</GetUserRequest>
-XML;
+            <?xml version="1.0" encoding="utf-8"?>
+            <GetUserRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+            <UserID>{$escaped_username}</UserID>
+            </GetUserRequest>
+            XML;
 
         $response = TCS_Ebay_API_Client::request('trading', 'https://api.ebay.com/ws/api.dll', [
             'method' => 'POST',
             'headers' => [
-                'X-EBAY-API-CALL-NAME'   => 'GetUser',
+                'X-EBAY-API-CALL-NAME' => 'GetUser',
                 'X-EBAY-API-COMPATIBILITY-LEVEL' => '967',
-                'X-EBAY-API-SITEID'      => '0',
-                'X-EBAY-API-DEV-NAME'    => $dev_id,
-                'X-EBAY-API-APP-NAME'    => $app_id,
-                'X-EBAY-API-CERT-NAME'   => $cert_id,
-                'Content-Type'           => 'text/xml',
+                'X-EBAY-API-SITEID' => '0',
+                'X-EBAY-API-IAF-TOKEN' => $token,
+                'Content-Type' => 'text/xml',
             ],
             'body'    => $xml,
             'timeout' => 10,

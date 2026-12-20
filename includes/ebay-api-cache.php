@@ -12,14 +12,25 @@ function tcs_ebay_inventory_importer(): TCS_Ebay_Inventory_Importer {
 
 /** One GetItem response supplies category, description and the item-details form. */
 function tcs_get_cached_ebay_item_xml($item_id) {
-    global $env_ebay;
+
     $item_id = (string) $item_id;
     if (!preg_match('/^\d{9,20}$/', $item_id)) {
         return new WP_Error('tcs_ebay_item_id', 'Enter a valid numeric eBay item ID.');
     }
-    $token = (string) ($env_ebay['EBAY_AUTH_TOKEN'] ?? '');
-    if ($token === '') return new WP_Error('tcs_ebay_auth', 'The eBay seller token is missing.');
-    $key = 'tcs_ebay_getitem_v1_' . md5($item_id . ':' . $token);
+
+    $token = tcs_get_ebay_seller_oauth_token();
+
+    if (!$token) {
+        return new WP_Error(
+            'tcs_ebay_auth',
+            'Unable to obtain an eBay seller OAuth token.'
+        );
+    }
+    
+    $key = 'tcs_ebay_getitem_v2_' . md5(
+        $item_id . ':' . tcs_ebay_seller_auth_key()
+    ); 
+
     $cached = get_transient($key);
     if (is_array($cached) && isset($cached['error'])) {
         return new WP_Error('tcs_ebay_item_cached_error', $cached['error']);
@@ -31,16 +42,26 @@ function tcs_get_cached_ebay_item_xml($item_id) {
     try {
         $cached = get_transient($key);
         if (is_string($cached)) return TCS_Ebay_API_Client::parse_xml($cached);
+
         $body = '<?xml version="1.0" encoding="utf-8"?>'
-            . '<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
-            . '<RequesterCredentials><eBayAuthToken>' . esc_xml($token) . '</eBayAuthToken></RequesterCredentials>'
-            . '<ItemID>' . esc_xml($item_id) . '</ItemID><DetailLevel>ReturnAll</DetailLevel>'
-            . '<IncludeItemSpecifics>true</IncludeItemSpecifics></GetItemRequest>';
+        . '<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
+        . '<ItemID>' . esc_xml($item_id) . '</ItemID>'
+        . '<DetailLevel>ReturnAll</DetailLevel>'
+        . '<IncludeItemSpecifics>true</IncludeItemSpecifics>'
+        . '</GetItemRequest>';
+
         $response = TCS_Ebay_API_Client::request('trading', 'https://api.ebay.com/ws/api.dll', [
             'method' => 'POST',
-            'headers' => ['X-EBAY-API-COMPATIBILITY-LEVEL' => '967', 'X-EBAY-API-CALL-NAME' => 'GetItem', 'X-EBAY-API-SITEID' => '0', 'Content-Type' => 'text/xml'],
+            'headers' => [
+                'X-EBAY-API-COMPATIBILITY-LEVEL' => '967',
+                'X-EBAY-API-CALL-NAME' => 'GetItem',
+                'X-EBAY-API-SITEID' => '0',
+                'X-EBAY-API-IAF-TOKEN' => $token,
+                'Content-Type' => 'text/xml',
+            ],
             'body' => $body, 'timeout' => 15,
         ]);
+
         if (is_wp_error($response)) {
             error_log('TCS eBay GetItem request failed: ' . wp_json_encode([
                 'item_id' => $item_id,
@@ -188,10 +209,18 @@ function tcs_validate_ebay_selling_pages($pages) {
 
 /** Fetch every seller-inventory page before imports change or remove any posts. */
 function tcs_get_cached_ebay_selling_pages($force = false) {
-    global $env_ebay;
-    $token = (string) ($env_ebay['EBAY_AUTH_TOKEN'] ?? '');
-    if ($token === '') return new WP_Error('tcs_ebay_auth', 'The eBay seller token is missing.');
-    $key = 'tcs_ebay_selling_pages_v2_' . md5($token);
+
+    $token = tcs_get_ebay_seller_oauth_token();
+
+    if (!$token) {
+        return new WP_Error(
+            'tcs_ebay_auth',
+            'Unable to obtain an eBay seller OAuth token.'
+        );
+    }
+
+    $key = 'tcs_ebay_selling_pages_v3_' .
+        md5(tcs_ebay_seller_auth_key());
     
     $cached = $force ? false : get_transient($key);
 
@@ -237,15 +266,29 @@ function tcs_get_cached_ebay_selling_pages($force = false) {
     try {
         $pages = []; $raw_pages = []; $total_pages = 1;
         for ($page = 1; $page <= $total_pages; $page++) {
+
             $body = '<?xml version="1.0" encoding="utf-8"?>'
                 . '<GetMyeBaySellingRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
-                . '<RequesterCredentials><eBayAuthToken>' . esc_xml($token) . '</eBayAuthToken></RequesterCredentials>'
-                . '<ActiveList><Include>true</Include><Sort>TimeLeft</Sort><Pagination>'
-                . '<EntriesPerPage>100</EntriesPerPage><PageNumber>' . $page . '</PageNumber>'
-                . '</Pagination></ActiveList><DetailLevel>ReturnAll</DetailLevel></GetMyeBaySellingRequest>';
+                . '<ActiveList>'
+                . '<Include>true</Include>'
+                . '<Sort>TimeLeft</Sort>'
+                . '<Pagination>'
+                . '<EntriesPerPage>100</EntriesPerPage>'
+                . '<PageNumber>' . $page . '</PageNumber>'
+                . '</Pagination>'
+                . '</ActiveList>'
+                . '<DetailLevel>ReturnAll</DetailLevel>'
+                . '</GetMyeBaySellingRequest>';
+
             $response = TCS_Ebay_API_Client::request('trading', 'https://api.ebay.com/ws/api.dll', [
                 'method' => 'POST', 'body' => $body, 'timeout' => 15,
-                'headers' => ['X-EBAY-API-COMPATIBILITY-LEVEL' => '967', 'X-EBAY-API-CALL-NAME' => 'GetMyeBaySelling', 'X-EBAY-API-SITEID' => '0', 'Content-Type' => 'text/xml'],
+                'headers' => [
+                    'X-EBAY-API-COMPATIBILITY-LEVEL' => '967',
+                    'X-EBAY-API-CALL-NAME' => 'GetMyeBaySelling',
+                    'X-EBAY-API-SITEID' => '0',
+                    'X-EBAY-API-IAF-TOKEN' => $token,
+                    'Content-Type' => 'text/xml',
+                ],
             ]);
             if (is_wp_error($response)) {
                 set_transient($key, ['error' => $response->get_error_message()], MINUTE_IN_SECONDS);

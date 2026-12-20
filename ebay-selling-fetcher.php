@@ -12,20 +12,11 @@ function tcs_ebay_buy_now_importer(): TCS_Ebay_Buy_Now_Importer {
 
 // ebay-selling-fetcher.php
 function fetch_ebay_buy_it_now_collectibles($force = false) {
-    global $env_ebay;
-
     // Check cache first
     $cached = get_transient('ebay_buy_it_now_cache_v3');
     if ($cached !== false && !empty($cached)) {
         error_log("Returning cached eBay Buy It Now data: " . json_encode($cached, JSON_PRETTY_PRINT));
         return $cached;
-    }
-
-    $auth_token = $env_ebay['EBAY_AUTH_TOKEN'] ?? '';
-
-    if (empty($auth_token)) {
-        error_log("Error: Missing EBAY_AUTH_TOKEN in ebay.env");
-        return false;
     }
 
     $pages = tcs_get_cached_ebay_selling_pages($force);
@@ -40,7 +31,9 @@ function fetch_ebay_buy_it_now_collectibles($force = false) {
             $item_id = (string)$item->ItemID;
     
             if ((string)$item->ListingType === 'FixedPriceItem') {
-                $category_name = get_item_category($item->ItemID, $auth_token); 
+
+               $category_name = get_item_category($item->ItemID);
+
                 if (!$category_name) {
                     return ['error' => 'Could not fetch a Buy It Now item category. Existing posts were preserved.'];    
                 }
@@ -50,8 +43,10 @@ function fetch_ebay_buy_it_now_collectibles($force = false) {
                 $item_description = isset($item->ListingDetails->Description) ? (string)$item->ListingDetails->Description : '';
 
                  // Fetch description via GetItem if missing
-                if ($item_description === '') {            
-                    $item_details = get_item_details($item_id, $auth_token);
+                if ($item_description === '') {        
+
+                    $item_details = get_item_details($item_id);
+                    
                     if (is_array($item_details)) {                   
                         $item_description = $item_details['description'];                
                     } else {

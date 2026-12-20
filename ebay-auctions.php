@@ -20,8 +20,6 @@ function get_item_details($item_id, $auth_token = '') {
     ];
 }
 function fetch_ebay_auctions($force = false) {
-    global $env_ebay;
-
     // Clear cache for testing (remove after confirming fix)clear
     // delete_transient('ebay_auctions_cache');
 
@@ -29,13 +27,6 @@ function fetch_ebay_auctions($force = false) {
     $cached = get_transient('ebay_auctions_cache_v3');
     if ($cached !== false && !empty($cached)) {
         return $cached;
-    }
-
-    $auth_token = $env_ebay['EBAY_AUTH_TOKEN'] ?? '';
-
-    if (empty($auth_token)) {
-        error_log("Error: Missing EBAY_AUTH_TOKEN in ebay.env");
-        return ['error' => 'Missing EBAY_AUTH_TOKEN in ebay.env'];
     }
 
     $pages = tcs_get_cached_ebay_selling_pages($force);
@@ -74,7 +65,7 @@ function fetch_ebay_auctions($force = false) {
                     trim($item_description) === ''
                 )
             ) {
-                $details = get_item_details($item_id, $auth_token);
+                $details = get_item_details($item_id);
             
                 if (!is_array($details)) {
                     return [
@@ -108,7 +99,9 @@ function fetch_ebay_auctions($force = false) {
 
             // Include only auction-style listings
             if (stripos($listing_type, 'Auction') !== false || $listing_type === 'Chinese') {
-                $category_name = get_item_category($item->ItemID, $auth_token);
+
+                $category_name = get_item_category($item->ItemID);
+                
                 if (!$category_name) {
                     return ['error' => 'Could not fetch an auction item category. Existing posts were preserved.'];
                 }
