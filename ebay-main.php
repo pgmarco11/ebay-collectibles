@@ -212,9 +212,21 @@ function get_ebay_oauth_token() {
  * Generate a stable identifier for the configured
  * eBay seller authorization.
  */
-function tcs_ebay_seller_auth_key() {
+function tcs_ebay_seller_auth_key(
+    $environment = 'production'
+) {
     global $env_ebay;
 
+    if ($environment === 'sandbox') {
+        return hash('sha256', wp_json_encode([
+            'sandbox',
+            $env_ebay['EBAY_SANDBOX_APPID'] ?? '',
+            $env_ebay['EBAY_SANDBOX_SELLER_REFRESH_TOKEN'] ?? '',
+            $env_ebay['EBAY_SANDBOX_SELLER_SCOPE'] ?? '',
+        ]));
+    }
+
+    // Preserve the existing production cache key.
     return hash('sha256', wp_json_encode([
         $env_ebay['EBAY_PRODUCTION_APPID'] ?? '',
         $env_ebay['EBAY_SELLER_REFRESH_TOKEN'] ?? '',
@@ -228,13 +240,32 @@ function tcs_ebay_seller_auth_key() {
  *
  * @return string|false
  */
-function tcs_get_ebay_seller_oauth_token() {
+function tcs_get_ebay_seller_oauth_token(
+    $environment = 'production'
+) {
     global $env_ebay;
 
-    $client_id = $env_ebay['EBAY_PRODUCTION_APPID'] ?? '';
-    $secret = $env_ebay['EBAY_CLIENT_SECRET'] ?? '';
-    $refresh_token = $env_ebay['EBAY_SELLER_REFRESH_TOKEN'] ?? '';
-    $scope = $env_ebay['EBAY_SELLER_SCOPE'] ?? '';
+    if (!in_array($environment, ['production', 'sandbox'], true)) {
+        return false;
+    }
+
+    if ($environment === 'sandbox') {
+        $client_id = $env_ebay['EBAY_SANDBOX_APPID'] ?? '';
+        $secret = $env_ebay['EBAY_SANDBOX_CLIENT_SECRET'] ?? '';
+        $refresh_token = $env_ebay['EBAY_SANDBOX_SELLER_REFRESH_TOKEN'] ?? '';
+        $scope = $env_ebay['EBAY_SANDBOX_SELLER_SCOPE'] ?? '';
+
+        $token_url =
+            'https://api.sandbox.ebay.com/identity/v1/oauth2/token';
+    } else {
+        $client_id = $env_ebay['EBAY_PRODUCTION_APPID'] ?? '';
+        $secret = $env_ebay['EBAY_CLIENT_SECRET'] ?? '';
+        $refresh_token = $env_ebay['EBAY_SELLER_REFRESH_TOKEN'] ?? '';
+        $scope = $env_ebay['EBAY_SELLER_SCOPE'] ?? '';
+
+        $token_url =
+            'https://api.ebay.com/identity/v1/oauth2/token';
+    }
 
     if (
         $client_id === '' ||
@@ -245,7 +276,7 @@ function tcs_get_ebay_seller_oauth_token() {
         return false;
     }
 
-    $auth_key = tcs_ebay_seller_auth_key();
+    $auth_key = tcs_ebay_seller_auth_key($environment);
 
     $cache_key = 'tcs_ebay_seller_oauth_' . $auth_key;
     $failure_key = 'tcs_ebay_seller_oauth_fail_' . $auth_key;
@@ -290,7 +321,7 @@ function tcs_get_ebay_seller_oauth_token() {
 
         $response = TCS_Ebay_API_Client::request(
             'oauth',
-            'https://api.ebay.com/identity/v1/oauth2/token',
+            $token_url,
             [
                 'method' => 'POST',
                 'headers' => [
@@ -301,7 +332,8 @@ function tcs_get_ebay_seller_oauth_token() {
                 ],
                 'body' => $body,
                 'timeout' => 10,
-            ]
+            ],
+            $environment
         );
 
         if (is_wp_error($response)) {

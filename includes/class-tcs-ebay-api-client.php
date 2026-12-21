@@ -217,30 +217,107 @@ class TCS_Ebay_API_Client {
         self::clear_lock_cache($name);
     }
 
-    public static function request($api, $url, $args = []) {
-
+    public static function request(
+        $api,
+        $url,
+        $args = [],
+        $environment = 'production'
+    ) {
+        if (!in_array($environment, ['production', 'sandbox'], true)) {
+            return new WP_Error(
+                'tcs_ebay_environment',
+                'Invalid eBay environment.'
+            );
+        }
+    
         $paths = [
             'browse' => '/buy/browse/',
             'taxonomy' => '/commerce/taxonomy/',
             'trading' => '/ws/api.dll',
             'oauth' => '/identity/v1/oauth2/token',
+    
+            // GraphQL operations.
+            'graphql_sellerListingSearch' => '/graphql',
+            'graphql_sellerListings' => '/graphql',
         ];
-
-        $host = wp_parse_url($url, PHP_URL_HOST);
-
-        $path = (string) wp_parse_url($url, PHP_URL_PATH);
-
-        if (!isset($paths[$api]) || $host !== 'api.ebay.com' ||
-            wp_parse_url($url, PHP_URL_SCHEME) !== 'https' ||
-            strpos($path, $paths[$api]) !== 0) {
-
-            return new WP_Error('tcs_ebay_endpoint', 'Invalid eBay API endpoint.');
+    
+        $is_graphql = in_array($api, [
+            'graphql_sellerListingSearch',
+            'graphql_sellerListings',
+        ], true);
+    
+        $parts = wp_parse_url($url);
+    
+        if (!is_array($parts) || !isset($paths[$api])) {
+            return new WP_Error(
+                'tcs_ebay_endpoint',
+                'Invalid eBay API endpoint.'
+            );
+        }
+    
+        $expected_host = $is_graphql
+            ? 'graphqlapi.ebay.com'
+            : 'api.ebay.com';
+    
+        if ($environment === 'sandbox') {
+            $expected_host = $is_graphql
+                ? 'graphqlapi.sandbox.ebay.com'
+                : 'api.sandbox.ebay.com';
+        }
+    
+        $path = $parts['path'] ?? '';
+    
+        // Browse and Taxonomy use multiple resource paths.
+        $prefix_match = in_array($api, [
+            'browse',
+            'taxonomy',
+        ], true);
+    
+        $valid_path = $prefix_match
+            ? strpos($path, $paths[$api]) === 0
+            : $path === $paths[$api];
+    
+        if (
+            ($parts['scheme'] ?? '') !== 'https' ||
+            ($parts['host'] ?? '') !== $expected_host ||
+            (isset($parts['port']) && $parts['port'] !== 443) ||
+            isset($parts['user']) ||
+            isset($parts['pass']) ||
+            isset($parts['fragment']) ||
+            (!$prefix_match && isset($parts['query'])) ||
+            !$valid_path
+        ) {
+            return new WP_Error(
+                'tcs_ebay_endpoint',
+                'Invalid eBay API endpoint.'
+            );
+        }
+    
+        if (
+            $is_graphql &&
+            strtoupper($args['method'] ?? 'GET') !== 'POST'
+        ) {
+            return new WP_Error(
+                'tcs_ebay_graphql_method',
+                'GraphQL requests must use POST.'
+            );
+        }
+    
+        // Keep existing production quota keys intact.
+        // Sandbox requests receive independent quota keys.
+        $quota_api = $api;
+    
+        if ($environment === 'sandbox') {
+            $quota_api .= '_sandbox';
         }
 
-        $cooldown = (int) get_option('tcs_ebay_api_cooldown_' . $api, 0);
+        $cooldown = (int) get_option('tcs_ebay_api_cooldown_' . $quota_api, 0);
 
         // Honor a cooldown recorded by the previous shortcode implementation.
-        if ($api === 'browse') {
+        if (
+            $api === 'browse' &&
+            $environment === 'production'
+        ) {
             $cooldown = max($cooldown, (int) get_option('tcs_ebay_browse_cooldown', 0));
         }
 
@@ -248,7 +325,7 @@ class TCS_Ebay_API_Client {
             return new WP_Error('tcs_ebay_backoff', 'eBay requests are temporarily paused. Try again later.', ['retry_after' => $cooldown - time()]);
         }
 
-        $lock_name = 'tcs_ebay_budget_lock_' . $api;
+        $lock_name = 'tcs_ebay_budget_lock_' . $quota_api;
         
         $owner = self::acquire_lock($lock_name, 15);
 
@@ -257,18 +334,34 @@ class TCS_Ebay_API_Client {
         }
         try {
             $limits = apply_filters('tcs_ebay_api_budgets', [
-                'browse' => 4000, 'trading' => 4000, 'taxonomy' => 4000, 'oauth' => 800,
+                'browse' => 4000,
+                'trading' => 4000,
+                'taxonomy' => 4000,
+                'oauth' => 800,
+            
+                // Independent GraphQL operation budgets.
+                'graphql_sellerListingSearch' => 4000,
+                'graphql_sellerListings' => 4000,
             ]);
-            $limit = max(0, (int) ($limits[$api] ?? 0));
+            
+            $limit = max(0, (int) (
+                $limits[$quota_api] ??
+                $limits[$api] ??
+                0
+            ));
+            
             $hour = (int) floor(time() / HOUR_IN_SECONDS);
-            $key = 'tcs_ebay_api_calls_' . $api;
+            $key = 'tcs_ebay_api_calls_' . $quota_api;
             $buckets = self::read_budget_counters($key);
 
             // Conservatively include the entire oldest hour of the trailing day.
             foreach ($buckets as $bucket => $count) {
                 if ((int) $bucket < $hour - 24) unset($buckets[$bucket]);
             }
-            if ($api === 'browse') {
+            if (
+                $api === 'browse' &&
+                $environment === 'production'
+            ) {
                 // Count prior shortcode requests during migration; do not reset usage.
                 $old = self::read_budget_counters(
                     'tcs_ebay_shortcode_browse_calls'
@@ -307,7 +400,7 @@ class TCS_Ebay_API_Client {
                     ? max(time() + 60, min($expires))
                     : time() + HOUR_IN_SECONDS;
             
-                $cooldown_key = 'tcs_ebay_api_cooldown_' . $api;
+                $cooldown_key = 'tcs_ebay_api_cooldown_' . $quota_api;
             
                 $resume_at = max(
                     $resume_at,
@@ -325,13 +418,31 @@ class TCS_Ebay_API_Client {
                 );
             }
             $minute = (int) floor(time() / MINUTE_IN_SECONDS);
-            $burst_key = 'tcs_ebay_api_burst_' . $api;
+            $burst_key = 'tcs_ebay_api_burst_' . $quota_api;
             $burst = self::read_budget_counters($burst_key);
 
             foreach ($burst as $bucket => $count) {
                 if ((int) $bucket < $minute - 1) unset($burst[$bucket]);
             }
-            $burst_limit = $api === 'oauth' ? 10 : 120;
+
+            $burst_limits = apply_filters(
+                'tcs_ebay_api_burst_limits',
+                [
+                    'browse' => 120,
+                    'taxonomy' => 120,
+                    'trading' => 120,
+                    'oauth' => 10,
+                    'graphql_sellerListingSearch' => 60,
+                    'graphql_sellerListings' => 60,
+                ]
+            );
+            
+            $burst_limit = max(0, (int) (
+                $burst_limits[$quota_api] ??
+                $burst_limits[$api] ??
+                0
+            ));
+            
             if (array_sum($burst) >= $burst_limit) {
                 self::write_budget_counters($key, $buckets);
                 return new WP_Error('tcs_ebay_burst', 'Too many eBay requests in a short period. Try again shortly.');
@@ -349,14 +460,51 @@ class TCS_Ebay_API_Client {
             self::release_lock($lock_name, $owner);
         }
 
-        $args['timeout'] = min(30, max(1, (int) ($args['timeout'] ?? 15)));
+        $args['timeout'] = min(
+            30,
+            max(1, (int) ($args['timeout'] ?? 15))
+        );
+        
         $args['redirection'] = 0;
+        $args['sslverify'] = true;
+        
         $response = wp_remote_request($url, $args);
+
         if (is_wp_error($response)) return $response;
 
-        $status = wp_remote_retrieve_response_code($response);
+        $status = (int) wp_remote_retrieve_response_code($response);
         $body = wp_remote_retrieve_body($response);
-        $limited = $status === 429 || ($status === 403 && preg_match('/rate.?limit|call.?limit|quota/i', $body));
+
+        $limited = $status === 429 ||
+            (
+                $status === 403 &&
+                preg_match('/rate.?limit|call.?limit|quota/i', $body)
+            );
+
+        // GraphQL can return quota errors with HTTP 200.
+        if ($is_graphql) {
+            $decoded = json_decode($body, true);
+
+            if (
+                is_array($decoded) &&
+                is_array($decoded['errors'] ?? null)
+            ) {
+                foreach ($decoded['errors'] as $error) {
+                    $message = (string) ($error['message'] ?? '');
+
+                    if (
+                        preg_match(
+                            '/too many requests|rate.?limit|call.?limit|quota|exceeded.*(?:call|request)|(?:call|request).*exceeded/i',
+                            $message
+                        )
+                    ) {
+                        $limited = true;
+                        break;
+                    }
+                }
+            }
+        }
+
         if ($api === 'trading') {
             // Trading can report quota errors within an HTTP 200 XML response.
             $xml = self::parse_xml($body);
@@ -374,13 +522,144 @@ class TCS_Ebay_API_Client {
             $date = $retry !== '' && !preg_match('/^\d+$/', $retry) ? strtotime($retry) : false;
             $wait = preg_match('/^\d+$/', $retry) ? max(60, (int) $retry)
                 : ($date ? max(60, $date - time()) : HOUR_IN_SECONDS);
-            update_option('tcs_ebay_api_cooldown_' . $api, time() + $wait, false);
+            update_option('tcs_ebay_api_cooldown_' . $quota_api, time() + $wait, false);
             return new WP_Error('tcs_ebay_backoff', 'eBay has limited requests. Try again later.', ['retry_after' => $wait]);
         }
         if ($status >= 500) {
-            update_option('tcs_ebay_api_cooldown_' . $api, time() + 60, false);
+            $cooldown_key = 'tcs_ebay_api_cooldown_' . $quota_api;
+        
+            update_option(
+                $cooldown_key,
+                max(
+                    time() + 60,
+                    (int) get_option($cooldown_key, 0)
+                ),
+                false
+            );
         }
+        
+        if ($is_graphql) {
+            if ($status !== 200) {
+                return new WP_Error(
+                    'tcs_ebay_graphql_http',
+                    'The eBay GraphQL request failed.',
+                    ['status' => $status]
+                );
+            }
+        
+            $parsed = self::parse_graphql($body);
+        
+            if (is_wp_error($parsed)) {
+                return $parsed;
+            }
+        }
+        
         return $response;
+    }
+
+    /**
+     * Execute a supported eBay seller GraphQL operation.
+     *
+     * Only use trusted, server-defined GraphQL documents.
+     *
+     * @return array|WP_Error
+     */
+    public static function graphql_request(
+        $operation,
+        $query,
+        array $variables = [],
+        $environment = 'production',
+        $marketplace = 'EBAY_US'
+    ) {
+        $allowed_operations = [
+            'sellerListingSearch',
+            'sellerListings',
+        ];
+
+        if (!in_array($operation, $allowed_operations, true)) {
+            return new WP_Error(
+                'tcs_ebay_graphql_operation',
+                'Unsupported eBay GraphQL operation.'
+            );
+        }
+
+        if (!in_array($environment, ['production', 'sandbox'], true)) {
+            return new WP_Error(
+                'tcs_ebay_environment',
+                'Invalid eBay environment.'
+            );
+        }
+
+        if (!is_string($query) || trim($query) === '') {
+            return new WP_Error(
+                'tcs_ebay_graphql_query',
+                'The GraphQL query is empty.'
+            );
+        }
+
+        // Each trusted query must use the specified operation name.
+        $body = wp_json_encode([
+            'operationName' => $operation,
+            'query' => $query,
+            'variables' => (object) $variables,
+        ]);
+
+        if ($body === false) {
+            return new WP_Error(
+                'tcs_ebay_graphql_encode',
+                'Could not encode the GraphQL request.'
+            );
+        }
+
+        $token = tcs_get_ebay_seller_oauth_token($environment);
+
+        if (!$token) {
+            return new WP_Error(
+                'tcs_ebay_graphql_auth',
+                'Could not obtain a seller OAuth access token.'
+            );
+        }
+
+        $url = $environment === 'sandbox'
+            ? 'https://graphqlapi.sandbox.ebay.com/graphql'
+            : 'https://graphqlapi.ebay.com/graphql';
+
+        $response = self::request(
+            'graphql_' . $operation,
+            $url,
+            [
+                'method' => 'POST',
+                'headers' => [
+                    'Authorization' => 'Bearer ' . $token,
+                    'Content-Type' => 'application/json',
+                    'X-EBAY-C-MARKETPLACE-ID' => $marketplace,
+                ],
+                'body' => $body,
+                'timeout' => 20,
+            ],
+            $environment
+        );
+
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        $data = self::parse_graphql(
+            wp_remote_retrieve_body($response)
+        );
+
+        if (is_wp_error($data)) {
+            return $data;
+        }
+
+        if (!isset($data[$operation])) {
+            return new WP_Error(
+                'tcs_ebay_graphql_result',
+                'The GraphQL operation returned no result.'
+            );
+        }
+
+        return $data[$operation];
     }
 
     public static function parse_xml($body) {
@@ -389,6 +668,53 @@ class TCS_Ebay_API_Client {
         libxml_clear_errors();
         libxml_use_internal_errors($previous);
         return $xml ?: new WP_Error('tcs_ebay_xml', 'eBay returned an invalid XML response.');
+    }
+
+    /**
+     * Parse and validate an eBay GraphQL response.
+     *
+     * @return array|WP_Error
+     */
+    public static function parse_graphql($body) {
+        $decoded = json_decode($body, true);
+
+        if (
+            json_last_error() !== JSON_ERROR_NONE ||
+            !is_array($decoded)
+        ) {
+            return new WP_Error(
+                'tcs_ebay_graphql_json',
+                'eBay returned an invalid JSON response.'
+            );
+        }
+
+        if (array_key_exists('errors', $decoded)) {
+            if (!is_array($decoded['errors'])) {
+                return new WP_Error(
+                    'tcs_ebay_graphql_json',
+                    'eBay returned an invalid GraphQL error response.'
+                );
+            }
+
+            if (!empty($decoded['errors'])) {
+                return new WP_Error(
+                    'tcs_ebay_graphql_error',
+                    'eBay reported an error processing the GraphQL query.'
+                );
+            }
+        }
+
+        if (
+            !isset($decoded['data']) ||
+            !is_array($decoded['data'])
+        ) {
+            return new WP_Error(
+                'tcs_ebay_graphql_data',
+                'The eBay GraphQL response contains no valid data.'
+            );
+        }
+
+        return $decoded['data'];
     }
 
     public static function throttle($action, $limit = 12) {

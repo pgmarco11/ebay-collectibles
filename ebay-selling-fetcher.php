@@ -42,7 +42,7 @@ function fetch_ebay_buy_it_now_collectibles($force = false) {
                 $image_url = '';
                 $item_description = isset($item->ListingDetails->Description) ? (string)$item->ListingDetails->Description : '';
 
-                 // Fetch description via GetItem if missing
+                // Fetch missing description via the Browse API.
                 if ($item_description === '') {        
 
                     $item_details = get_item_details($item_id);

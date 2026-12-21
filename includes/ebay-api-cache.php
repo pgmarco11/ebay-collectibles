@@ -10,117 +10,228 @@ function tcs_ebay_inventory_importer(): TCS_Ebay_Inventory_Importer {
     return $instance;
 }
 
-/** One GetItem response supplies category, description and the item-details form. */
-function tcs_get_cached_ebay_item_xml($item_id) {
+/**
+ * Retrieve and cache individual eBay item details
+ * using the Browse API.
+ *
+ * @return array|WP_Error
+ */
+function tcs_get_cached_ebay_item($item_id) {
+
+    global $env_ebay;
 
     $item_id = (string) $item_id;
-    if (!preg_match('/^\d{9,20}$/', $item_id)) {
-        return new WP_Error('tcs_ebay_item_id', 'Enter a valid numeric eBay item ID.');
-    }
 
-    $token = tcs_get_ebay_seller_oauth_token();
-
-    if (!$token) {
+    if (!preg_match('/^\d{9,20}$/D', $item_id)) {
         return new WP_Error(
-            'tcs_ebay_auth',
-            'Unable to obtain an eBay seller OAuth token.'
+            'tcs_ebay_item_id',
+            'Enter a valid numeric eBay item ID.'
         );
     }
-    
-    $key = 'tcs_ebay_getitem_v2_' . md5(
-        $item_id . ':' . tcs_ebay_seller_auth_key()
-    ); 
 
-    $cached = get_transient($key);
-    if (is_array($cached) && isset($cached['error'])) {
-        return new WP_Error('tcs_ebay_item_cached_error', $cached['error']);
+    $marketplace = 'EBAY_US';
+
+    $key = 'tcs_ebay_browse_item_v1_' . md5(
+        wp_json_encode([
+            $item_id,
+            $marketplace,
+            $env_ebay['EBAY_PRODUCTION_APPID'] ?? '',
+        ])
+    );
+
+    // Read either a successful response or a cached error.
+    $read_cache = static function () use ($key) {
+
+        $cached = get_transient($key);
+
+        if (is_array($cached) && isset($cached['error'])) {
+            return new WP_Error(
+                'tcs_ebay_item_cached_error',
+                $cached['error']
+            );
+        }
+
+        if (
+            is_array($cached) &&
+            !empty($cached['itemId']) &&
+            !empty($cached['title'])
+        ) {
+            return $cached;
+        }
+
+        return null;
+    };
+
+    // Return cached data before requesting an OAuth token.
+    $cached = $read_cache();
+
+    if ($cached !== null) {
+        return $cached;
     }
-    if (is_string($cached)) return TCS_Ebay_API_Client::parse_xml($cached);
+
+    // Prevent simultaneous requests for the same item.
     $lock = $key . '_lock';
     $owner = TCS_Ebay_API_Client::acquire_lock($lock);
-    if (!$owner) return new WP_Error('tcs_ebay_item_busy', 'This eBay item is already being fetched. Try again shortly.');
+
+    if (!$owner) {
+        return new WP_Error(
+            'tcs_ebay_item_busy',
+            'This eBay item is already being fetched. Try again shortly.'
+        );
+    }
+
     try {
-        $cached = get_transient($key);
-        if (is_string($cached)) return TCS_Ebay_API_Client::parse_xml($cached);
 
-        $body = '<?xml version="1.0" encoding="utf-8"?>'
-        . '<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
-        . '<ItemID>' . esc_xml($item_id) . '</ItemID>'
-        . '<DetailLevel>ReturnAll</DetailLevel>'
-        . '<IncludeItemSpecifics>true</IncludeItemSpecifics>'
-        . '</GetItemRequest>';
+        // Another request may have populated the cache.
+        $cached = $read_cache();
 
-        $response = TCS_Ebay_API_Client::request('trading', 'https://api.ebay.com/ws/api.dll', [
-            'method' => 'POST',
-            'headers' => [
-                'X-EBAY-API-COMPATIBILITY-LEVEL' => '967',
-                'X-EBAY-API-CALL-NAME' => 'GetItem',
-                'X-EBAY-API-SITEID' => '0',
-                'X-EBAY-API-IAF-TOKEN' => $token,
-                'Content-Type' => 'text/xml',
+        if ($cached !== null) {
+            return $cached;
+        }
+
+        // Browse uses an application OAuth token.
+        $token = get_ebay_oauth_token();
+
+        if (!$token) {
+            return new WP_Error(
+                'tcs_ebay_auth',
+                'Unable to obtain an eBay access token.'
+            );
+        }
+
+        $url = add_query_arg(
+            [
+                'legacy_item_id' => $item_id,
             ],
-            'body' => $body, 'timeout' => 15,
-        ]);
+            'https://api.ebay.com/buy/browse/v1/item/get_item_by_legacy_id'
+        );
+
+        $response = TCS_Ebay_API_Client::request(
+            'browse',
+            $url,
+            [
+                'method' => 'GET',
+                'headers' => [
+                    'Authorization' => 'Bearer ' . $token,
+                    'X-EBAY-C-MARKETPLACE-ID' => $marketplace,
+                    'X-EBAY-C-ENDUSERCTX' => 'contextualLocation=country=US',
+                    'Accept' => 'application/json',
+                ],
+                'timeout' => 15,
+            ]
+        );
 
         if (is_wp_error($response)) {
-            error_log('TCS eBay GetItem request failed: ' . wp_json_encode([
-                'item_id' => $item_id,
-                'code' => $response->get_error_code(),
-                'message' => str_replace(
-                    $token,
-                    '[redacted]',
-                    $response->get_error_message()
-                ),
-            ]));
-            set_transient($key, ['error' => $response->get_error_message()], MINUTE_IN_SECONDS);
-            return $response;
-        }
-        $raw = wp_remote_retrieve_body($response);
-        $xml = TCS_Ebay_API_Client::parse_xml($raw);
-        if (
-            wp_remote_retrieve_response_code($response) !== 200 || is_wp_error($xml) ||
-            !in_array((string) $xml->Ack, ['Success', 'Warning'], true) || !isset($xml->Item)) {
 
-            $details = [
-                'item_id' => $item_id,
-                'http_status' => wp_remote_retrieve_response_code($response),
-                'ack' => is_wp_error($xml) ? '' : (string) $xml->Ack,
-                'xml_error' => is_wp_error($xml)
-                        ? $xml->get_error_message()
-                        : '',
-                'errors' => [],
-            ];
-                
-            if (!is_wp_error($xml)) {
-                foreach ($xml->Errors as $api_error) {
-                    $details['errors'][] = [
-                        'code' => (string) $api_error->ErrorCode,
-                        'severity' => (string) $api_error->SeverityCode,
-                        'message' => str_replace(
-                                $token,
-                                '[redacted]',
-                                (string) $api_error->ShortMessage
-                                    . ' '
-                                    . (string) $api_error->LongMessage
-                        ),
-                    ];
-                }
-            }
-                
             error_log(
-                    'TCS eBay GetItem failed: ' . wp_json_encode($details)
+                'TCS eBay Browse item request failed: ' .
+                wp_json_encode([
+                    'item_id' => $item_id,
+                    'code' => $response->get_error_code(),
+                ])
             );
 
-            $error = new WP_Error('tcs_ebay_item_failed', 'eBay could not return this item. Try again later.');
-            set_transient($key, ['error' => $error->get_error_message()], MINUTE_IN_SECONDS);
-            
+            $message = str_replace(
+                $token,
+                '[redacted]',
+                $response->get_error_message()
+            );
+
+            set_transient(
+                $key,
+                ['error' => $message],
+                MINUTE_IN_SECONDS
+            );
+
+            return new WP_Error(
+                $response->get_error_code(),
+                $message,
+                $response->get_error_data()
+            );
+        }
+
+        $status = wp_remote_retrieve_response_code($response);
+
+        $body = json_decode(
+            wp_remote_retrieve_body($response),
+            true
+        );
+
+        if (
+            $status !== 200 ||
+            !is_array($body) ||
+            empty($body['itemId']) ||
+            empty($body['title']) ||
+            !empty($body['errors'])
+        ) {
+
+            error_log(
+                'TCS eBay Browse item failed: ' .
+                wp_json_encode([
+                    'item_id' => $item_id,
+                    'http_status' => $status,
+                    'error_id' => $body['errors'][0]['errorId'] ?? '',
+                ])
+            );
+
+            $message = $status === 404
+                ? 'This eBay item could not be found or is no longer available.'
+                : 'eBay could not return this item. Try again later.';
+
+            $error = new WP_Error(
+                'tcs_ebay_item_failed',
+                $message
+            );
+
+            set_transient(
+                $key,
+                ['error' => $message],
+                MINUTE_IN_SECONDS
+            );
+
             return $error;
         }
-        $auction = in_array((string) $xml->Item->ListingType, ['Chinese', 'Auction'], true);
-        set_transient($key, $raw, ($auction ? 5 : 15) * MINUTE_IN_SECONDS);
-        return $xml;
+
+        // Ensure the result belongs to the requested listing.
+        if (
+            !preg_match(
+                '/^v1\|(\d+)\|\d+$/D',
+                (string) $body['itemId'],
+                $matches
+            ) ||
+            $matches[1] !== $item_id
+        ) {
+            return new WP_Error(
+                'tcs_ebay_item_mismatch',
+                'eBay returned an unexpected item ID.'
+            );
+        }
+
+        $buying_options = (array) ($body['buyingOptions'] ?? []);
+
+        $is_auction = in_array(
+            'AUCTION',
+            $buying_options,
+            true
+        );
+
+        // Preserve the existing cache durations.
+        $ttl = ($is_auction ? 5 : 15) * MINUTE_IN_SECONDS;
+
+        set_transient(
+            $key,
+            $body,
+            $ttl
+        );
+
+        return $body;
+
     } finally {
-        TCS_Ebay_API_Client::release_lock($lock, $owner);
+
+        TCS_Ebay_API_Client::release_lock(
+            $lock,
+            $owner
+        );
     }
 }
 

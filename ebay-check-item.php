@@ -364,8 +364,9 @@ function handle_search_ebay_items() {
         $legacy_item_id = ebay_get_legacy_item_id($item);
 
         /*
-         * The existing GetItem request requires the numeric legacy ID.
-         */
+        * The Browse getItemByLegacyId request uses
+        * the numeric legacy listing ID.
+        */
         if (!$legacy_item_id) {
             continue;
         }
@@ -474,25 +475,63 @@ function handle_get_ebay_item_details() {
    
     $current_price = trim($item_info['currentPrice'] . ' ' . $item_info['currentPriceCurrency']);
     $minimum_bid = trim($item_info['minimumBid'] . ' ' . $item_info['minimumBidCurrency']);
+
+    
+    if ($current_price === '') {
+        $current_price = 'Not available';
+    }
     
     if ($item_info['ListingType'] !== 'FixedPriceItem') {
+    
+        $bid_count = $item_info['bidCount'] !== ''
+            ? $item_info['bidCount']
+            : 'Not available';
+    
+        $bid_label = $item_info['bidCount'] === '0'
+            ? 'Starting Bid'
+            : 'Current Bid';
+    
         $output .= '<li><strong>Listing Type:</strong> Auction</li>';
-        $output .= '<li><strong>Bids:</strong> ' . esc_html($item_info['bidCount']) . '</li>';
-        $output .= '<li><strong>Current Bid:</strong> ' . esc_html($current_price) . '</li>';
+    
+        $output .= '<li><strong>Bids:</strong> '
+            . esc_html($bid_count)
+            . '</li>';
+    
+        $output .= '<li><strong>'
+            . esc_html($bid_label)
+            . ':</strong> '
+            . esc_html($current_price)
+            . '</li>';
     
         if ($item_info['minimumBid'] !== '') {
-            $output .= '<li><strong>Minimum Bid:</strong> ' . esc_html($minimum_bid) . '</li>';
+    
+            $output .= '<li><strong>Minimum Bid:</strong> '
+                . esc_html($minimum_bid)
+                . '</li>';
         }
+    
     } else {
+    
         $output .= '<li><strong>Listing Type:</strong> Buy Now</li>';
-        $output .= '<li><strong>Current Price:</strong> ' . esc_html($current_price) . '</li>';
+    
+        $output .= '<li><strong>Current Price:</strong> '
+            . esc_html($current_price)
+            . '</li>';
     }
 
     $output .= '<li><strong>Time Left:</strong> ' . esc_html(format_time_remaining($item_info['endTime'])) . '</li>';
 
     $output .= '<li><strong>Condition:</strong> ' . esc_html($item_info['conditionDisplayName']) . '<p>' . esc_html($item_info['conditionDescription']) . '</p></li>';
     $output .= '<li><strong>Seller:</strong> ' . esc_html($item_info['sellerUsername']) . '</li>';
-    $output .= '<li><strong>Feedback:</strong> ' . esc_html($item_info['sellerFeedback']) . '% since ' . esc_html($item_info['sellerJoinYear']) . '</li>';
+
+    $feedback = $item_info['sellerFeedback'] !== ''
+        ? $item_info['sellerFeedback'] . '%'
+        : 'Not available';
+
+    
+    $output .= '<li><strong>Feedback:</strong> '
+        . esc_html($feedback)
+        . '</li>';
     $output .= '<li><strong>Shipping:</strong> ' . esc_html($item_info['shippingType']) . '</li>';
     $output .= '<li class="pt-2"><strong>eBay Link:</strong> <a href="' . esc_url("https://www.ebay.com/itm/" . $item_id) . '" target="_blank" rel="noopener">' . esc_html("https://www.ebay.com/itm/" . $item_id) . '</a></li>';
     $output .= '</ul>';
@@ -583,54 +622,222 @@ function handle_get_ebay_item_details() {
     echo $output;
     wp_die();
 }
+
 //Helper Functions - Fetch eBay item info - Format time
 function get_ebay_item_info($item_id) {
 
-    $xml = tcs_get_cached_ebay_item_xml($item_id);
+    $item = tcs_get_cached_ebay_item($item_id);
 
-    if (is_wp_error($xml)) return ['error' => $xml->get_error_message()];
-    $itemList = $xml->Item->ItemSpecifics->NameValueList;
-
-    $item_specifics = [];
-   
-    if (isset($itemList)) {
-        
-        foreach ($itemList as $nvl) {
-            $name = (string) $nvl->Name;
-            $value = (string) $nvl->Value;          
-            $item_specifics[$name] = $value;
-        }  
+    if (is_wp_error($item)) {
+        return [
+            'error' => $item->get_error_message(),
+        ];
     }
 
-    $selling_status = $xml->Item->SellingStatus;
-    $current_price = $selling_status->CurrentPrice ?? null;
-    $minimum_bid = $selling_status->MinimumToBid ?? null;
-    $listing_currency = (string) ($xml->Item->Currency ?? '');
+    /*
+     * Item specifics.
+     */
+    $item_specifics = [];
 
+    foreach ($item['localizedAspects'] ?? [] as $aspect) {
+
+        $name = (string) ($aspect['name'] ?? '');
+        $value = (string) ($aspect['value'] ?? '');
+
+        if ($name === '' || $value === '') {
+            continue;
+        }
+
+        // Preserve multiple values for the same aspect.
+        if (isset($item_specifics[$name])) {
+
+            if ($item_specifics[$name] !== $value) {
+                $item_specifics[$name] .= ', ' . $value;
+            }
+
+        } else {
+
+            $item_specifics[$name] = $value;
+        }
+    }
+
+    /*
+     * Determine listing type.
+     */
+    $buying_options = (array) ($item['buyingOptions'] ?? []);
+
+    $is_auction = in_array(
+        'AUCTION',
+        $buying_options,
+        true
+    );
+
+    $is_fixed_price = in_array(
+        'FIXED_PRICE',
+        $buying_options,
+        true
+    );
+
+    if (!$is_auction && !$is_fixed_price) {
+        return [
+            'error' => 'This eBay listing type is not supported.',
+        ];
+    }
+
+    $listing_type = $is_auction
+        ? 'Chinese'
+        : 'FixedPriceItem';
+
+    /*
+     * Price and auction information.
+     */
+    $bid_count = isset($item['bidCount'])
+        ? max(0, (int) $item['bidCount'])
+        : '';
+
+    $minimum_bid = $is_auction
+        ? ($item['minimumPriceToBid'] ?? [])
+        : [];
+
+    if ($is_auction) {
+
+        $current_price = $item['currentBidPrice'] ?? [];
+
+        // An auction with no bids may only provide
+        // its minimum starting bid.
+        if (
+            empty($current_price) &&
+            $bid_count === 0
+        ) {
+            $current_price = $minimum_bid;
+        }
+
+    } else {
+
+        $current_price = $item['price'] ?? [];
+    }
+
+    /*
+     * Seller information.
+     */
+    $seller = $item['seller'] ?? [];
+
+    /*
+     * Shipping information.
+     */
+    $shipping_types = [];
+
+    foreach ($item['shippingOptions'] ?? [] as $shipping) {
+
+        $type = (string) ($shipping['shippingCostType'] ?? '');
+
+        switch ($type) {
+
+            case 'FIXED':
+                $shipping_types[] = 'Flat';
+                break;
+
+            case 'CALCULATED':
+                $shipping_types[] = 'Calculated';
+                break;
+
+            default:
+                if ($type !== '') {
+                    $shipping_types[] = $type;
+                }
+                break;
+        }
+    }
+
+    $shipping_type = $shipping_types
+        ? implode(', ', array_unique($shipping_types))
+        : 'Not available';
+
+    /*
+     * Return the existing array structure so the
+     * Check Item frontend remains compatible.
+     */
     return [
-        'title'                => (string) $xml->Item->Title,
-        'currentPrice'         => (string) $current_price,
-        'currentPriceCurrency' => (string) ($current_price['currencyID'] ?? '') ?: $listing_currency,
-        'minimumBid'           => (string) $minimum_bid,
-        'minimumBidCurrency'   => (string) ($minimum_bid['currencyID'] ?? '') ?: $listing_currency,
-        'endTime'              => (string) $xml->Item->ListingDetails->EndTime,
-        'bidCount'             => (string) $xml->Item->SellingStatus->BidCount,
-        'sellerUsername'       => (string) $xml->Item->Seller->UserID,
-        'sellerFeedback'       => (string) $xml->Item->Seller->PositiveFeedbackPercent,
-        'sellerJoinYear'       => date('Y', strtotime((string) $xml->Item->Seller->RegistrationDate)),
-        'shippingType'         => (string) $xml->Item->ShippingDetails->ShippingType,
-        'pictureURL'           => (string) $xml->Item->PictureDetails->PictureURL[0],
-        'conditionDisplayName' => (string) $xml->Item->ConditionDisplayName,
-        'conditionDescription' => (string) $xml->Item->ConditionDescription,
-        'ListingType'          => (string) $xml->Item->ListingType,
-        'itemSpecifics'        => $item_specifics
+
+        'title' => (string) ($item['title'] ?? ''),
+
+        'currentPrice' => (string) (
+            $current_price['value'] ?? ''
+        ),
+
+        'currentPriceCurrency' => (string) (
+            $current_price['currency'] ?? ''
+        ),
+
+        'minimumBid' => (string) (
+            $minimum_bid['value'] ?? ''
+        ),
+
+        'minimumBidCurrency' => (string) (
+            $minimum_bid['currency'] ?? ''
+        ),
+
+        'endTime' => (string) (
+            $item['itemEndDate'] ?? ''
+        ),
+
+        'bidCount' => (string) $bid_count,
+
+        'sellerUsername' => (string) (
+            $seller['username'] ?? 'Not available'
+        ),
+
+        'sellerFeedback' => (string) (
+            $seller['feedbackPercentage'] ?? ''
+        ),
+
+        // Browse does not return the seller's registration date.
+        'sellerJoinYear' => '',
+
+        'shippingType' => $shipping_type,
+
+        'pictureURL' => esc_url_raw(
+            $item['image']['imageUrl'] ?? ''
+        ),
+
+        'conditionDisplayName' => (string) (
+            $item['condition'] ?? 'Not available'
+        ),
+
+        'conditionDescription' => (string) (
+            $item['conditionDescription'] ?? ''
+        ),
+
+        'ListingType' => $listing_type,
+
+        'itemSpecifics' => $item_specifics,
     ];
 }
+
 function format_time_remaining($end_time) {
-    $diff = strtotime($end_time) - time();
-    if ($diff <= 0) return 'Ended';
+
+    if (empty($end_time)) {
+        return 'Not available';
+    }
+
+    $timestamp = strtotime($end_time);
+
+    if ($timestamp === false) {
+        return 'Not available';
+    }
+
+    $diff = $timestamp - time();
+
+    if ($diff <= 0) {
+        return 'Ended';
+    }
+
     $hours = floor($diff / 3600);
-    $minutes = floor(($diff % 3600) / 60);
+
+    $minutes = floor(
+        ($diff % 3600) / 60
+    );
+
     return "{$hours}h {$minutes}m";
 }
 

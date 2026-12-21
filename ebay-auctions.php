@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/includes/class-tcs-ebay-auction-importer.php';
+require_once __DIR__ . '/includes/ebay-category-tree.php';
 
 function tcs_ebay_auction_importer(): TCS_Ebay_Auction_Importer {
     static $instance;
@@ -12,13 +13,26 @@ function tcs_ebay_auction_importer(): TCS_Ebay_Auction_Importer {
 
 
 function get_item_details($item_id, $auth_token = '') {
-    $xml = tcs_get_cached_ebay_item_xml($item_id);
-    if (is_wp_error($xml)) return false;
+
+    $item = tcs_get_cached_ebay_item($item_id);
+
+    if (is_wp_error($item)) {
+        return false;
+    }
+
+    $end_time = (string) ($item['itemEndDate'] ?? '');
+
     return [
-        'endTime' => (string) $xml->Item->ListingDetails->EndTime ?: 'Not available',
-        'description' => (string) $xml->Item->Description,
+        'endTime' => $end_time !== '' && strtotime($end_time) !== false
+            ? $end_time
+            : 'Not available',
+
+        'description' => wp_kses_post(
+            (string) ($item['description'] ?? '')
+        ),
     ];
 }
+
 function fetch_ebay_auctions($force = false) {
     // Clear cache for testing (remove after confirming fix)clear
     // delete_transient('ebay_auctions_cache');
@@ -54,7 +68,7 @@ function fetch_ebay_auctions($force = false) {
             $item_description = isset($item->ListingDetails->Description) ? (string)$item->ListingDetails->Description : '';
             error_log("EndTime for ItemID $item_id: $end_time");
 
-            // Fetch EndTime via GetItem if missing and listing is auction-style
+            // Fetch missing auction details via the Browse API.
             $is_auction = stripos($listing_type, 'Auction') !== false ||
             $listing_type === 'Chinese';
         
@@ -146,9 +160,86 @@ function fetch_ebay_auctions($force = false) {
 }
 
 function get_item_category($item_id, $auth_token = '') {
-    $xml = tcs_get_cached_ebay_item_xml($item_id);
-    if (is_wp_error($xml)) return false;
-    return (string) $xml->Item->PrimaryCategory->CategoryName ?: false;
+
+    $item = tcs_get_cached_ebay_item($item_id);
+
+    if (is_wp_error($item)) {
+        return false;
+    }
+
+    $category_id = (string) ($item['categoryId'] ?? '');
+
+    // Fall back to the final ID in the category path.
+    if ($category_id === '') {
+
+        $id_path = explode(
+            '|',
+            (string) ($item['categoryIdPath'] ?? '')
+        );
+
+        $category_id = (string) end($id_path);
+    }
+
+    if (!ctype_digit($category_id)) {
+        return false;
+    }
+
+    // Reuse the existing cached US category tree.
+    $index = tcs_ebay_tree_index();
+
+    if (is_wp_error($index)) {
+        return false;
+    }
+
+    $nodes = $index['nodes'] ?? [];
+
+    $category_names = [];
+    $visited = [];
+    $current_id = $category_id;
+
+    // Walk from the leaf category to the root.
+    while ($current_id !== null) {
+
+        if (
+            isset($visited[$current_id]) ||
+            !isset($nodes[$current_id])
+        ) {
+            return false;
+        }
+
+        $visited[$current_id] = true;
+
+        $node = $nodes[$current_id];
+
+        if (!array_key_exists('parent', $node)) {
+            return false;
+        }
+
+        // Exclude the artificial eBay taxonomy root.
+        if ($node['parent'] === null) {
+            break;
+        }
+
+        $name = trim((string) ($node['name'] ?? ''));
+
+        if ($name === '') {
+            return false;
+        }
+
+        $category_names[] = $name;
+
+        $current_id = (string) $node['parent'];
+    }
+
+    if (!$category_names) {
+        return false;
+    }
+
+    // Return the same hierarchy format the importers support.
+    return implode(
+        ' > ',
+        array_reverse($category_names)
+    );
 }
 
 /**
