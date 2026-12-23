@@ -40,11 +40,13 @@ function fetch_ebay_auctions($force = false) {
     );
 }
 
-function get_item_category($item_id) {
+function get_item_category($item_id, $item = null) {
 
-    $item = tcs_get_cached_ebay_item($item_id);
+    if ($item === null) {
+        $item = tcs_get_cached_ebay_item($item_id);
+    }
 
-    if (is_wp_error($item)) {
+    if (is_wp_error($item) || !is_array($item)) {
         return false;
     }
 

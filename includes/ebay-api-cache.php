@@ -16,7 +16,7 @@ function tcs_ebay_inventory_importer(): TCS_Ebay_Inventory_Importer {
  *
  * @return array|WP_Error
  */
-function tcs_get_cached_ebay_item($item_id) {
+function tcs_get_cached_ebay_item($item_id, $force = false) {
 
     global $env_ebay;
 
@@ -62,11 +62,13 @@ function tcs_get_cached_ebay_item($item_id) {
         return null;
     };
 
-    // Return cached data before requesting an OAuth token.
-    $cached = $read_cache();
+    // Return cached data unless a refresh is forced.
+    if (!$force) {
+        $cached = $read_cache();
 
-    if ($cached !== null) {
-        return $cached;
+        if ($cached !== null) {
+            return $cached;
+        }
     }
 
     // Prevent simultaneous requests for the same item.
@@ -83,10 +85,12 @@ function tcs_get_cached_ebay_item($item_id) {
     try {
 
         // Another request may have populated the cache.
-        $cached = $read_cache();
+        if (!$force) {
+            $cached = $read_cache();
 
-        if ($cached !== null) {
-            return $cached;
+            if ($cached !== null) {
+                return $cached;
+            }
         }
 
         // Browse uses an application OAuth token.
@@ -388,6 +392,17 @@ GRAPHQL;
                 !is_array($active) ||
                 ($active['__typename'] ?? '') !== 'SellerListings'
             ) {
+                if (defined('WP_DEBUG') && WP_DEBUG) {
+                    error_log(
+                        '[TCS eBay GraphQL Inventory] ' .
+                        wp_json_encode([
+                            'type' => $active['__typename'] ?? 'unknown',
+                            'errorCode' => $active['errorCode'] ?? '',
+                            'errorMessage' => $active['errorMessage'] ?? '',
+                        ])
+                    );
+                }
+            
                 return new WP_Error(
                     'tcs_ebay_inventory_response',
                     'eBay did not return a successful inventory response.'
@@ -537,9 +552,10 @@ GRAPHQL;
  */
 function tcs_normalize_graphql_inventory_item(
     $item_id,
-    $format
+    $format,
+    $force = false
 ) {
-    $item = tcs_get_cached_ebay_item($item_id);
+    $item = tcs_get_cached_ebay_item($item_id, $force);
 
     if (is_wp_error($item)) {
         return $item;
@@ -581,8 +597,8 @@ function tcs_normalize_graphql_inventory_item(
         );
     }
 
-    // Reuse your existing taxonomy lookup.
-    $category_name = get_item_category($item_id);
+    // Resolve the category using the retrieved Browse item.
+    $category_name = get_item_category($item_id, $item);
 
     if (!$category_name) {
         return new WP_Error(
@@ -745,7 +761,8 @@ function tcs_fetch_graphql_inventory(
     foreach ($ids as $item_id) {
         $item = tcs_normalize_graphql_inventory_item(
             $item_id,
-            $format
+            $format,
+            $force
         );
 
         if (is_wp_error($item)) {
