@@ -227,7 +227,8 @@ class TCS_Ebay_Auction_Importer {
                     'post_status'  => 'publish',
                     'post_type'    => 'post',
                     'post_category' => $category_ids,
-                    'meta_input'   => array(
+                    'meta_input' => array(
+                        '_tcs_ebay_inventory_scope' => $auctions['scope'] ?? '',
                         'ebay_item_id' => $item['itemId'],
                         'ebay_url'     => $item['viewItemURL'],
                         'ebay_image_url' => $item['imageURL'],

@@ -29,16 +29,69 @@ class TCS_Ebay_Inventory_Importer {
             ? fetch_ebay_auctions($force)
             : fetch_ebay_buy_it_now_collectibles($force);
 
-            if (!is_array($items) || isset($items['error']) || !array_key_exists('items', $items)) {
+            if (
+                !is_array($items) ||
+                isset($items['error']) ||
+                !isset($items['items']) ||
+                !is_array($items['items'])
+            ) {
                 $message = is_array($items) ? ($items['error'] ?? 'eBay inventory retrieval failed.') : 'eBay inventory retrieval failed.';
                 $error = new WP_Error('tcs_ebay_import_failed', $message);
                 echo '<div class="notice notice-error"><p>' . esc_html($message) . '</p></div>';
                 return $error;
             }
-            // Do not reconcile an empty response by deleting all existing posts.
-            if (!$items['items']) {
-                echo '<div class="notice notice-warning"><p>No active listings of this type were found. Existing posts were preserved.</p></div>';
-                return true;
+            // Reconcile only a confirmed, complete empty inventory.
+            if (empty($items['items'])) {
+
+                if (!tcs_ebay_graphql_cleanup_allowed()) {
+                    echo '<div class="notice notice-warning"><p>' .
+                        'No active listings found. Inventory cleanup is disabled.' .
+                        '</p></div>';
+
+                    return true;
+                }
+
+                $format = $type === 'auction'
+                    ? 'AUCTION'
+                    : 'FIXED_PRICE';
+
+                // Confirm empty inventory without relying on cached results.
+                if (!$force) {
+                    $items = tcs_fetch_graphql_inventory($format, true);
+                }
+
+                $scope = tcs_ebay_inventory_scope($format);
+
+                if (
+                    !is_array($items) ||
+                    isset($items['error']) ||
+                    !isset($items['items'], $items['scope']) ||
+                    !is_array($items['items']) ||
+                    $items['scope'] !== $scope
+                ) {
+                    $error = new WP_Error(
+                        'tcs_ebay_empty_inventory_unverified',
+                        'Could not verify inventory. Existing posts were preserved.'
+                    );
+
+                    echo '<div class="notice notice-error"><p>' .
+                        esc_html($error->get_error_message()) .
+                        '</p></div>';
+
+                    return $error;
+                }
+
+                if (empty($items['items'])) {
+                    $result = $this->reconcile_empty_inventory($scope);
+
+                    if (is_wp_error($result)) {
+                        echo '<div class="notice notice-error"><p>' .
+                            esc_html($result->get_error_message()) .
+                            '</p></div>';
+                    }
+
+                    return $result;
+                }
             }
             $result = $type === 'auction'
                 ? create_auction_posts_unlocked($items)
@@ -70,6 +123,59 @@ class TCS_Ebay_Inventory_Importer {
         } finally {
             TCS_Ebay_API_Client::release_lock($lock, $owner);
         }
+    }
+    
+    private function reconcile_empty_inventory($scope) {
+
+        if (
+            !defined('EMPTY_TRASH_DAYS') ||
+            EMPTY_TRASH_DAYS <= 0
+        ) {
+            return new WP_Error(
+                'tcs_ebay_trash_disabled',
+                'Cleanup aborted because WordPress trash is disabled.'
+            );
+        }
+    
+        $posts = get_posts([
+            'post_type' => 'post',
+            'post_status' => 'publish',
+            'numberposts' => -1,
+            'fields' => 'ids',
+            'meta_query' => [
+                [
+                    'key' => '_tcs_ebay_inventory_scope',
+                    'value' => $scope,
+                    'compare' => '=',
+                ],
+                [
+                    'key' => 'ebay_item_id',
+                    'compare' => 'EXISTS',
+                ],
+            ],
+        ]);
+    
+        $trashed_count = 0;
+    
+        foreach ($posts as $post_id) {
+            if (!wp_trash_post($post_id)) {
+                return new WP_Error(
+                    'tcs_ebay_empty_cleanup_failed',
+                    'Inventory cleanup did not finish successfully.'
+                );
+            }
+    
+            $trashed_count++;
+        }
+    
+        echo '<div class="notice notice-success"><p>' .
+            esc_html(sprintf(
+                'Confirmed empty eBay inventory. %d outdated posts moved to trash.',
+                $trashed_count
+            )) .
+            '</p></div>';
+    
+        return true;
     }
 
 }

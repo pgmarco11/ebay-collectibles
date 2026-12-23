@@ -545,6 +545,17 @@ GRAPHQL;
     }
 }
 
+function tcs_ebay_inventory_scope($format) {
+    $environment = tcs_ebay_graphql_environment();
+
+    return hash('sha256', wp_json_encode([
+        $environment,
+        'EBAY_US',
+        $format,
+        tcs_ebay_seller_auth_key($environment),
+    ]));
+}
+
 /**
  * Build a normalized inventory item using Browse API data.
  *
@@ -724,22 +735,18 @@ function tcs_fetch_graphql_inventory(
         ];
     }
 
-    $key = 'tcs_ebay_graphql_inventory_v1_' . md5(
-        wp_json_encode([
-            $environment,
-            'EBAY_US',
-            $format,
-            tcs_ebay_seller_auth_key($environment),
-        ])
-    );
+    $scope = tcs_ebay_inventory_scope($format);
+
+    $key = 'tcs_ebay_graphql_inventory_v2_' . $scope;
 
     if (!$force) {
         $cached = get_transient($key);
 
         if (
             is_array($cached) &&
-            isset($cached['items']) &&
-            is_array($cached['items'])
+            isset($cached['items'], $cached['scope']) &&
+            is_array($cached['items']) &&
+            $cached['scope'] === $scope
         ) {
             return $cached;
         }
@@ -756,7 +763,10 @@ function tcs_fetch_graphql_inventory(
         ];
     }
 
-    $data = ['items' => []];
+    $data = [
+        'items' => [],
+        'scope' => $scope,
+    ];
 
     foreach ($ids as $item_id) {
         $item = tcs_normalize_graphql_inventory_item(
