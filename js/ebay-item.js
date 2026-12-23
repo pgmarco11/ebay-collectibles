@@ -179,7 +179,7 @@ jQuery(function ($) {
             type: 'button',
             class: 'use-ebay-item',
             text: 'Use This Item',
-            'data-item-id': item.item_id,
+            'data-item-id': item.lookup_id || item.item_id,
             'aria-label': 'Use Item ID ' +
                 item.item_id +
                 ' for ' +
@@ -276,7 +276,9 @@ jQuery(function ($) {
                         : null;
     
                 data.items.forEach(function (item) {
-                    const id = String(item.item_id || '');
+                    const id = String(
+                        item.lookup_id || item.item_id || ''
+                    );
     
                     if (!id || seenItems.has(id)) {
                         return;
@@ -360,7 +362,7 @@ jQuery(function ($) {
         '.use-ebay-item',
         function () {
             const itemId = String(
-                $(this).data('item-id') || ''
+                $(this).attr('data-item-id') || ''
             );
 
             $itemInput
@@ -382,10 +384,10 @@ jQuery(function ($) {
 
         const itemId = $.trim($itemInput.val());
 
-        if (!/^\d+$/.test(itemId)) {
+        if (!/^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/.test(itemId)) {
             $itemDetails.html(
                 '<p class="error">' +
-                'Please enter a valid numeric item ID.' +
+                'Please enter a valid eBay item ID.' +
                 '</p>'
             );
             return;
@@ -429,7 +431,11 @@ jQuery(function ($) {
     const requestedItemId = (toolsParams.get('item_id') || '').trim();
     const requestedSearch = (toolsParams.get('search_query') || '').trim();
 
-    if (!/^\d+$/.test(requestedItemId) && requestedSearch && $searchForm.length) {
+    if (
+        !/^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/.test(requestedItemId) &&
+        requestedSearch &&
+        $searchForm.length
+    ) {
         $searchInput.val(requestedSearch);
         $searchForm.trigger('submit');
     }

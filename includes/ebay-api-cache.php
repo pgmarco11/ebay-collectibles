@@ -10,6 +10,33 @@ function tcs_ebay_inventory_importer(): TCS_Ebay_Inventory_Importer {
     return $instance;
 }
 
+function tcs_ebay_parse_lookup_id($item_id) {
+
+    $item_id = (string) $item_id;
+
+    if (preg_match('/^[0-9]{9,20}$/D', $item_id)) {
+        return [
+            'legacy_id' => $item_id,
+            'browse_id' => '',
+            'variation_id' => '0',
+        ];
+    }
+
+    if (preg_match(
+        '/^v1\|([0-9]{9,20})\|([0-9]{1,20})$/D',
+        $item_id,
+        $matches
+    )) {
+        return [
+            'legacy_id' => $matches[1],
+            'browse_id' => $item_id,
+            'variation_id' => $matches[2],
+        ];
+    }
+
+    return false;
+}
+
 /**
  * Retrieve and cache individual eBay item details
  * using the Browse API.
@@ -21,11 +48,12 @@ function tcs_get_cached_ebay_item($item_id, $force = false) {
     global $env_ebay;
 
     $item_id = (string) $item_id;
-
-    if (!preg_match('/^\d{9,20}$/D', $item_id)) {
+    $parsed_id = tcs_ebay_parse_lookup_id($item_id);
+    
+    if (!$parsed_id) {
         return new WP_Error(
             'tcs_ebay_item_id',
-            'Enter a valid numeric eBay item ID.'
+            'Enter a valid eBay item ID.'
         );
     }
 
@@ -103,12 +131,20 @@ function tcs_get_cached_ebay_item($item_id, $force = false) {
             );
         }
 
-        $url = add_query_arg(
-            [
-                'legacy_item_id' => $item_id,
-            ],
-            'https://api.ebay.com/buy/browse/v1/item/get_item_by_legacy_id'
-        );
+        if ($parsed_id['browse_id'] !== '') {
+
+            $url = 'https://api.ebay.com/buy/browse/v1/item/' .
+                rawurlencode($parsed_id['browse_id']);
+        
+        } else {
+        
+            $url = add_query_arg(
+                [
+                    'legacy_item_id' => $parsed_id['legacy_id'],
+                ],
+                'https://api.ebay.com/buy/browse/v1/item/get_item_by_legacy_id'
+            );
+        }
 
         $response = TCS_Ebay_API_Client::request(
             'browse',
@@ -196,18 +232,22 @@ function tcs_get_cached_ebay_item($item_id, $force = false) {
             return $error;
         }
 
-        // Ensure the result belongs to the requested listing.
+        $returned_id = tcs_ebay_parse_lookup_id(
+            $body['itemId']
+        );
+        
         if (
-            !preg_match(
-                '/^v1\|(\d+)\|\d+$/D',
-                (string) $body['itemId'],
-                $matches
-            ) ||
-            $matches[1] !== $item_id
+            !$returned_id ||
+            $returned_id['browse_id'] === '' ||
+            $returned_id['legacy_id'] !== $parsed_id['legacy_id'] ||
+            (
+                $parsed_id['browse_id'] !== '' &&
+                $returned_id['browse_id'] !== $parsed_id['browse_id']
+            )
         ) {
             return new WP_Error(
                 'tcs_ebay_item_mismatch',
-                'eBay returned an unexpected item ID.'
+                'eBay returned an unexpected item or variation ID.'
             );
         }
 

@@ -77,7 +77,7 @@ function render_ebay_item_form() {
 
                 <div>
                     <h2>Check Item ID</h2>
-                    <p>Select a search result above or enter a numeric eBay Item ID.</p>
+                    <p>Select a search result above or enter an eBay Item ID.</p>
                 </div>
             </div>
 
@@ -90,8 +90,7 @@ function render_ebay_item_form() {
                     type="text"
                     id="ebay-item-id"
                     name="item_id"
-                    inputmode="numeric"
-                    pattern="[0-9]+"
+                    pattern="(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})"
                     placeholder="Enter eBay Item ID"
                     required
                 >
@@ -113,7 +112,10 @@ function render_ebay_item_form() {
             const params = new URLSearchParams(window.location.search);
             const itemId = params.get('item_id');
 
-            if (!itemId || !/^\d+$/.test(itemId)) {
+            if (
+                !itemId ||
+                !/^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/.test(itemId)
+            ) {
                 return;
             }
 
@@ -361,14 +363,26 @@ function handle_search_ebay_items() {
     $results = [];
 
     foreach ($body['itemSummaries'] ?? [] as $item) {
+
+
         $legacy_item_id = ebay_get_legacy_item_id($item);
 
-        /*
-        * The Browse getItemByLegacyId request uses
-        * the numeric legacy listing ID.
-        */
         if (!$legacy_item_id) {
             continue;
+        }
+
+        $parsed_id = tcs_ebay_parse_lookup_id(
+            $item['itemId'] ?? ''
+        );
+
+        $lookup_id = $legacy_item_id;
+
+        if (
+            $parsed_id &&
+            $parsed_id['browse_id'] !== '' &&
+            $parsed_id['variation_id'] !== '0'
+        ) {
+            $lookup_id = $parsed_id['browse_id'];
         }
 
         $shipping_cost = '';
@@ -379,7 +393,8 @@ function handle_search_ebay_items() {
         }
 
         $results[] = [
-            'item_id'       => $legacy_item_id,
+            'item_id' => $legacy_item_id,
+            'lookup_id' => $lookup_id,
             'title'         => sanitize_text_field(
                 $item['title'] ?? 'Untitled item'
             ),
@@ -445,16 +460,26 @@ function handle_get_ebay_item_details() {
         status_header(429);
         echo '<p class="error">Too many item requests. Wait a minute before trying again.</p>';
         wp_die();
+
     }
-    $item_id = isset($_GET['item_id']) ? sanitize_text_field(wp_unslash($_GET['item_id'])) : '';
-    if (!preg_match('/^\d{9,20}$/', $item_id)) {
+
+    $lookup_id = isset($_GET['item_id'])
+        ? sanitize_text_field(wp_unslash($_GET['item_id']))
+        : '';
+
+    $parsed_id = tcs_ebay_parse_lookup_id($lookup_id);
+
+    if (!$parsed_id) {
         status_header(400);
-        echo '<p class="error">Enter a valid numeric eBay item ID.</p>';
+        echo '<p class="error">Enter a valid eBay item ID.</p>';
         wp_die();
     }
-    $item_info = get_ebay_item_info($item_id);
 
-    $ebay_item_id = $item_id; 
+    $item_info = get_ebay_item_info($lookup_id);
+
+    // Preserve compatibility with the wishlist.
+    $item_id = $parsed_id['legacy_id'];
+    $ebay_item_id = $item_id;
 
     if (isset($item_info['error'])) {
         echo '<p class="error">Error: ' . esc_html($item_info['error']) . '</p>';
@@ -533,7 +558,21 @@ function handle_get_ebay_item_details() {
         . esc_html($feedback)
         . '</li>';
     $output .= '<li><strong>Shipping:</strong> ' . esc_html($item_info['shippingType']) . '</li>';
-    $output .= '<li class="pt-2"><strong>eBay Link:</strong> <a href="' . esc_url("https://www.ebay.com/itm/" . $item_id) . '" target="_blank" rel="noopener">' . esc_html("https://www.ebay.com/itm/" . $item_id) . '</a></li>';
+
+    $item_url = $item_info['itemWebUrl'];
+
+    if ($item_url === '' && $parsed_id['variation_id'] === '0') {
+        $item_url = 'https://www.ebay.com/itm/' . $item_id;
+    }
+    
+    if ($item_url !== '') {
+        $output .= '<li class="pt-2"><strong>eBay Link:</strong> ' .
+            '<a href="' . esc_url($item_url) . '" ' .
+            'target="_blank" rel="noopener">' .
+            esc_html($item_url) .
+            '</a></li>';
+    }
+    
     $output .= '</ul>';
     $output .= '</div>'; // .ebay-item-meta
     $output .= '</div>'; // .ebay-item-body
@@ -598,9 +637,15 @@ function handle_get_ebay_item_details() {
             ? 'background-color: red; color: white;'
             : '';
     
-        $wishlist_label = $in_wishlist
-            ? 'Remove from Wishlist'
-            : 'Add to Wishlist';
+            if ($parsed_id['variation_id'] !== '0') {
+                $wishlist_label = $in_wishlist
+                    ? 'Remove Listing from Wishlist'
+                    : 'Add Listing to Wishlist';
+            } else {
+                $wishlist_label = $in_wishlist
+                    ? 'Remove from Wishlist'
+                    : 'Add to Wishlist';
+            }
     
         $output .= '<button
             type="button"
@@ -759,7 +804,11 @@ function get_ebay_item_info($item_id) {
      */
     return [
 
-        'title' => (string) ($item['title'] ?? ''),
+       'title' => (string) ($item['title'] ?? ''),
+
+        'itemWebUrl' => esc_url_raw(
+            $item['itemWebUrl'] ?? ''
+        ),
 
         'currentPrice' => (string) (
             $current_price['value'] ?? ''
