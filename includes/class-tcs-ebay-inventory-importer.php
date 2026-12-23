@@ -4,6 +4,19 @@ defined('ABSPATH') || exit;
 /** Owns ebay inventory importer behavior; legacy function entry points delegate here. */
 class TCS_Ebay_Inventory_Importer {
     public function run($type, $force = false) {
+        if (tcs_ebay_graphql_environment() !== 'production') {
+            $error = new WP_Error(
+                'tcs_ebay_sandbox_import',
+                'Inventory synchronization is disabled outside Production.'
+            );
+    
+            echo '<div class="notice notice-warning"><p>' .
+                esc_html($error->get_error_message()) .
+                '</p></div>';
+    
+            return $error;
+        }
+    
         $lock = 'tcs_ebay_inventory_import_v1';
         $owner = TCS_Ebay_API_Client::acquire_lock($lock, 3600);
         if (!$owner) {
@@ -12,12 +25,9 @@ class TCS_Ebay_Inventory_Importer {
             return $error;
         }
         try {
-            $cache = $type === 'auction' ? 'ebay_auctions_cache_v3' : 'ebay_buy_it_now_cache_v3';
-            if ($force) delete_transient($cache);
-            
             $items = $type === 'auction'
-                ? fetch_ebay_auctions($force)
-                : fetch_ebay_buy_it_now_collectibles($force);
+            ? fetch_ebay_auctions($force)
+            : fetch_ebay_buy_it_now_collectibles($force);
 
             if (!is_array($items) || isset($items['error']) || !array_key_exists('items', $items)) {
                 $message = is_array($items) ? ($items['error'] ?? 'eBay inventory retrieval failed.') : 'eBay inventory retrieval failed.';

@@ -78,9 +78,6 @@ function get_ebay_category_id_from_slug($slug) {
     $resolved = tcs_ebay_resolve_search($slug);
     return is_wp_error($resolved) ? false : ($resolved['id'] ?: false);
 }
-function get_ebay_user_info($username) {
-    return tcs_ebay_listing_service()->user_info($username);
-}
 /**
  * Fetch ranked eBay auctions for tabs: bids, watched, hot.
  */

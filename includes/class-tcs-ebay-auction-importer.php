@@ -316,15 +316,29 @@ class TCS_Ebay_Auction_Importer {
             }
         }
 
-         // Delete posts for auctions no longer active under "Auctions" category
-         foreach ($existing_item_ids as $item_id => $post_id) {
+        // Protect posts and attachments during the GraphQL migration.
+        if (!tcs_ebay_graphql_cleanup_allowed()) {
+            error_log(
+                'TCS eBay: Auction updates completed. Inventory cleanup is disabled.'
+            );
+
+            return true;
+        }
+
+        // Delete posts for auctions no longer active.
+        foreach ($existing_item_ids as $item_id => $post_id) {
             if (!in_array($item_id, $current_item_ids)) {
                 $attachments = get_attached_media('', $post_id);
+
                 foreach ($attachments as $attachment) {
                     wp_delete_attachment($attachment->ID, true);
                 }
+
                 wp_delete_post($post_id, true);
-                error_log("Deleted post ID $post_id for inactive eBay item $item_id");
+
+                error_log(
+                    "Deleted post ID $post_id for inactive eBay item $item_id"
+                );
             }
         }
 

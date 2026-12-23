@@ -12,76 +12,10 @@ function tcs_ebay_buy_now_importer(): TCS_Ebay_Buy_Now_Importer {
 
 // ebay-selling-fetcher.php
 function fetch_ebay_buy_it_now_collectibles($force = false) {
-    // Check cache first
-    $cached = get_transient('ebay_buy_it_now_cache_v3');
-    if ($cached !== false && !empty($cached)) {
-        error_log("Returning cached eBay Buy It Now data: " . json_encode($cached, JSON_PRETTY_PRINT));
-        return $cached;
-    }
-
-    $pages = tcs_get_cached_ebay_selling_pages($force);
-    if (is_wp_error($pages)) return ['error' => $pages->get_error_message()];
-    $xml = $pages[0];
-
-    $data = array('items' => []);
-
-    if (tcs_ebay_selling_items($pages)) {
-        foreach (tcs_ebay_selling_items($pages) as $item) {
-
-            $item_id = (string)$item->ItemID;
-    
-            if ((string)$item->ListingType === 'FixedPriceItem') {
-
-               $category_name = get_item_category($item->ItemID);
-
-                if (!$category_name) {
-                    return ['error' => 'Could not fetch a Buy It Now item category. Existing posts were preserved.'];    
-                }
-    
-                // Improved image URL extraction
-                $image_url = '';
-                $item_description = isset($item->ListingDetails->Description) ? (string)$item->ListingDetails->Description : '';
-
-                // Fetch missing description via the Browse API.
-                if ($item_description === '') {        
-
-                    $item_details = get_item_details($item_id);
-                    
-                    if (is_array($item_details)) {                   
-                        $item_description = $item_details['description'];                
-                    } else {
-                        return ['error' => 'Could not fetch complete Buy It Now item details. Existing posts were preserved.'];
-                    }
-                }
-                
-                if (isset($item->PictureDetails)) {
-                    if (isset($item->PictureDetails->PictureURL)) {
-                        $pics = $item->PictureDetails->PictureURL;
-                        if (is_array($pics) || count($pics) > 1) {
-                            $image_url = (string) $pics[count($pics) - 1];
-                        } else {
-                            $image_url = (string) $pics;
-                        }
-                    } elseif (isset($item->PictureDetails->GalleryURL)) {
-                        $image_url = (string) $item->PictureDetails->GalleryURL;
-                    }
-                }
-    
-                $data['items'][] = array(
-                    'itemId' => (string)$item->ItemID,
-                    'title' => (string)$item->Title,
-                    'viewItemURL' => (string)$item->ListingDetails->ViewItemURL,
-                    'currentPrice' => (float)$item->SellingStatus->CurrentPrice,
-                    'imageURL' => $image_url,
-                    'categoryName' => $category_name, 
-                    'description' => $item_description,                   
-                );
-            }
-        }
-    }
-
-    set_transient('ebay_buy_it_now_cache_v3', $data, 15 * MINUTE_IN_SECONDS);
-    return $data;
+    return tcs_fetch_graphql_inventory(
+        'FIXED_PRICE',
+        $force
+    );
 }
 
 

@@ -301,8 +301,21 @@ class TCS_Ebay_Buy_Now_Importer {
             }
         }
 
-        // Clean up outdated posts
-        $current_item_ids = array_column($items['items'], 'itemId');
+        // Protect posts during the GraphQL migration.
+        if (!tcs_ebay_graphql_cleanup_allowed()) {
+            error_log(
+                'TCS eBay: Buy It Now updates completed. Inventory cleanup is disabled.'
+            );
+
+            return true;
+        }
+
+        // Clean up outdated posts.
+        $current_item_ids = array_column(
+            $items['items'],
+            'itemId'
+        );
+
         $existing_buy_now_posts = get_posts([
             'post_type'  => 'post',
             'numberposts' => -1,

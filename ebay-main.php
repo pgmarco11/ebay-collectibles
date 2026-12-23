@@ -29,6 +29,25 @@ global $env_ebay;
 $env_file = plugin_dir_path(__FILE__) . 'ebay.env';
 $env_ebay = ebay_load_env_file($env_file);
 
+function tcs_ebay_graphql_environment() {
+    global $env_ebay;
+
+    return strtolower(trim(
+        $env_ebay['EBAY_GRAPHQL_ENVIRONMENT'] ?? 'production'
+    ));
+}
+
+function tcs_ebay_graphql_cleanup_allowed() {
+    global $env_ebay;
+
+    return (
+        tcs_ebay_graphql_environment() === 'production' &&
+        strtolower(trim(
+            $env_ebay['EBAY_GRAPHQL_ALLOW_CLEANUP'] ?? 'false'
+        )) === 'true'
+    );
+}
+
 require_once plugin_dir_path(__FILE__) . 'includes/class-tcs-ebay-api-client.php';
 require_once plugin_dir_path(__FILE__) . 'includes/ebay-api-cache.php';
 
