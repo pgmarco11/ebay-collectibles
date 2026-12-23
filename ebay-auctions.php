@@ -12,7 +12,7 @@ function tcs_ebay_auction_importer(): TCS_Ebay_Auction_Importer {
 }
 
 
-function get_item_details($item_id, $auth_token = '') {
+function get_item_details($item_id) {
 
     $item = tcs_get_cached_ebay_item($item_id);
 
@@ -40,7 +40,7 @@ function fetch_ebay_auctions($force = false) {
     );
 }
 
-function get_item_category($item_id, $auth_token = '') {
+function get_item_category($item_id) {
 
     $item = tcs_get_cached_ebay_item($item_id);
 

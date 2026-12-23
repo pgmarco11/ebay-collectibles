@@ -255,7 +255,7 @@ function tcs_ebay_seller_auth_key(
 
 /**
  * Retrieve and cache an OAuth user access token
- * for eBay Trading API requests.
+ * for authenticated eBay seller GraphQL requests.
  *
  * @return string|false
  */

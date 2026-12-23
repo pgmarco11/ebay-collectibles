@@ -233,7 +233,6 @@ class TCS_Ebay_API_Client {
         $paths = [
             'browse' => '/buy/browse/',
             'taxonomy' => '/commerce/taxonomy/',
-            'trading' => '/ws/api.dll',
             'oauth' => '/identity/v1/oauth2/token',
     
             // GraphQL operations.
@@ -335,7 +334,6 @@ class TCS_Ebay_API_Client {
         try {
             $limits = apply_filters('tcs_ebay_api_budgets', [
                 'browse' => 4000,
-                'trading' => 4000,
                 'taxonomy' => 4000,
                 'oauth' => 800,
             
@@ -430,7 +428,6 @@ class TCS_Ebay_API_Client {
                 [
                     'browse' => 120,
                     'taxonomy' => 120,
-                    'trading' => 120,
                     'oauth' => 10,
                     'graphql_sellerListingSearch' => 60,
                     'graphql_sellerListings' => 60,
@@ -505,18 +502,6 @@ class TCS_Ebay_API_Client {
             }
         }
 
-        if ($api === 'trading') {
-            // Trading can report quota errors within an HTTP 200 XML response.
-            $xml = self::parse_xml($body);
-            if (!is_wp_error($xml)) {
-                foreach ($xml->Errors as $error) {
-                    $message = (string) $error->ShortMessage . ' ' . (string) $error->LongMessage;
-                    if (preg_match('/call.?limit|rate.?limit|quota|exceeded.*(?:call|request)|(?:call|request).*exceeded/i', $message)) {
-                        $limited = true;
-                    }
-                }
-            }
-        }
         if ($limited) {
             $retry = trim((string) wp_remote_retrieve_header($response, 'retry-after'));
             $date = $retry !== '' && !preg_match('/^\d+$/', $retry) ? strtotime($retry) : false;
@@ -548,8 +533,18 @@ class TCS_Ebay_API_Client {
             }
         
             $parsed = self::parse_graphql($body);
-        
+
             if (is_wp_error($parsed)) {
+            
+                if (defined('WP_DEBUG') && WP_DEBUG) {
+                    error_log(
+                        '[TCS eBay GraphQL] Operation: ' . $api .
+                        ' | Environment: ' . $environment .
+                        ' | HTTP Status: ' . $status .
+                        ' | Error: ' . $parsed->get_error_code()
+                    );
+                }
+            
                 return $parsed;
             }
         }
@@ -662,14 +657,6 @@ class TCS_Ebay_API_Client {
         return $data[$operation];
     }
 
-    public static function parse_xml($body) {
-        $previous = libxml_use_internal_errors(true);
-        $xml = simplexml_load_string($body, 'SimpleXMLElement', LIBXML_NONET | LIBXML_NOCDATA);
-        libxml_clear_errors();
-        libxml_use_internal_errors($previous);
-        return $xml ?: new WP_Error('tcs_ebay_xml', 'eBay returned an invalid XML response.');
-    }
-
     /**
      * Parse and validate an eBay GraphQL response.
      *
@@ -697,6 +684,17 @@ class TCS_Ebay_API_Client {
             }
 
             if (!empty($decoded['errors'])) {
+
+                if (defined('WP_DEBUG') && WP_DEBUG) {
+                    error_log(
+                        '[TCS eBay GraphQL] Errors: ' .
+                        wp_json_encode(
+                            $decoded['errors'],
+                            JSON_PRETTY_PRINT
+                        )
+                    );
+                }
+            
                 return new WP_Error(
                     'tcs_ebay_graphql_error',
                     'eBay reported an error processing the GraphQL query.'
