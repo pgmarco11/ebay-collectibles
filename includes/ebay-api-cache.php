@@ -788,6 +788,28 @@ function tcs_get_ebay_inventory_variation($item_id) {
     return $item;
 }
 
+function tcs_ebay_get_image_url(array $item) {
+    $candidates = [
+        $item['image']['imageUrl'] ?? '',
+    ];
+
+    foreach (['thumbnailImages', 'additionalImages'] as $field) {
+        foreach (($item[$field] ?? []) as $image) {
+            $candidates[] = $image['imageUrl'] ?? '';
+        }
+    }
+
+    foreach ($candidates as $url) {
+        $url = esc_url_raw($url, ['https']);
+
+        if ($url !== '') {
+            return $url;
+        }
+    }
+
+    return '';
+}
+
 /**
  * Build a normalized inventory item using Browse API data.
  *
@@ -853,9 +875,7 @@ function tcs_normalize_graphql_inventory_item(
         (string) ($item['itemWebUrl'] ?? '')
     );
 
-    $image_url = esc_url_raw(
-        (string) ($item['image']['imageUrl'] ?? '')
-    );
+    $image_url = tcs_ebay_get_image_url($item);
 
     if ($title === '' || $url === '') {
         return new WP_Error(

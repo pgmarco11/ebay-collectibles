@@ -398,9 +398,7 @@ function handle_search_ebay_items() {
             'title'         => sanitize_text_field(
                 $item['title'] ?? 'Untitled item'
             ),
-            'image_url'     => esc_url_raw(
-                $item['image']['imageUrl'] ?? ''
-            ),
+            'image_url'     => tcs_ebay_get_image_url($item),
             'item_url'      => esc_url_raw(
                 $item['itemWebUrl'] ?? ''
             ),
@@ -845,9 +843,7 @@ function get_ebay_item_info($item_id) {
 
         'shippingType' => $shipping_type,
 
-        'pictureURL' => esc_url_raw(
-            $item['image']['imageUrl'] ?? ''
-        ),
+        'pictureURL' => tcs_ebay_get_image_url($item),
 
         'conditionDisplayName' => (string) (
             $item['condition'] ?? 'Not available'
