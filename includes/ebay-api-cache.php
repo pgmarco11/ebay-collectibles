@@ -196,7 +196,19 @@ function tcs_get_cached_ebay_item($item_id, $force = false) {
             wp_remote_retrieve_body($response),
             true
         );
-
+        
+        // A parent listing requires a variation group lookup.
+        if (
+            $status === 400 &&
+            $parsed_id['browse_id'] === '' &&
+            (string) ($body['errors'][0]['errorId'] ?? '') === '11006'
+        ) {
+            return new WP_Error(
+                'tcs_ebay_item_group',
+                'This listing contains multiple variations.'
+            );
+        }
+        
         if (
             $status !== 200 ||
             !is_array($body) ||
@@ -603,6 +615,180 @@ function tcs_ebay_inventory_scope($format) {
 }
 
 /**
+ * Determine whether a variation is available.
+ */
+function tcs_ebay_variation_in_stock(array $item) {
+
+    foreach (
+        (array) ($item['estimatedAvailabilities'] ?? [])
+        as $availability
+    ) {
+        $status = $availability['estimatedAvailabilityStatus'] ?? '';
+
+        if ($status === 'OUT_OF_STOCK') {
+            continue;
+        }
+
+        if (isset($availability['estimatedAvailableQuantity'])) {
+            if ((int) $availability['estimatedAvailableQuantity'] > 0) {
+                return true;
+            }
+
+            continue;
+        }
+
+        if ($status === 'IN_STOCK') {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Retrieve a representative available variation
+ * from an eBay item group.
+ *
+ * @return array|WP_Error
+ */
+function tcs_get_ebay_inventory_variation($item_id) {
+
+    $parsed_id = tcs_ebay_parse_lookup_id($item_id);
+
+    if (!$parsed_id) {
+        return new WP_Error(
+            'tcs_ebay_group_id',
+            'Invalid eBay listing ID.'
+        );
+    }
+
+    $legacy_id = $parsed_id['legacy_id'];
+
+    $token = get_ebay_oauth_token();
+
+    if (!$token) {
+        return new WP_Error(
+            'tcs_ebay_auth',
+            'Unable to obtain an eBay access token.'
+        );
+    }
+
+    $url = add_query_arg(
+        ['item_group_id' => $legacy_id],
+        'https://api.ebay.com/buy/browse/v1/item/get_items_by_item_group'
+    );
+
+    $response = TCS_Ebay_API_Client::request(
+        'browse',
+        $url,
+        [
+            'method' => 'GET',
+            'headers' => [
+                'Authorization' => 'Bearer ' . $token,
+                'X-EBAY-C-MARKETPLACE-ID' => 'EBAY_US',
+                'X-EBAY-C-ENDUSERCTX' => 'contextualLocation=country=US',
+                'Accept' => 'application/json',
+            ],
+            'timeout' => 15,
+        ]
+    );
+
+    if (is_wp_error($response)) {
+        return $response;
+    }
+
+    $status = wp_remote_retrieve_response_code($response);
+
+    $body = json_decode(
+        wp_remote_retrieve_body($response),
+        true
+    );
+
+    if (
+        $status !== 200 ||
+        !is_array($body) ||
+        !empty($body['errors']) ||
+        empty($body['items']) ||
+        !is_array($body['items'])
+    ) {
+        return new WP_Error(
+            'tcs_ebay_group_failed',
+            'Unable to retrieve eBay listing variations.'
+        );
+    }
+
+    $selected = null;
+    $lowest_price = null;
+
+    foreach ($body['items'] as $variation) {
+
+        $variation_id = tcs_ebay_parse_lookup_id(
+            $variation['itemId'] ?? ''
+        );
+
+        if (
+            !$variation_id ||
+            $variation_id['legacy_id'] !== $legacy_id ||
+            $variation_id['browse_id'] === '' ||
+            $variation_id['variation_id'] === '0'
+        ) {
+            return new WP_Error(
+                'tcs_ebay_group_mismatch',
+                'eBay returned an unexpected variation ID.'
+            );
+        }
+
+        if (!tcs_ebay_variation_in_stock($variation)) {
+            continue;
+        }
+
+        $price = $variation['price'] ?? [];
+
+        if (
+            !isset($price['value']) ||
+            !is_numeric($price['value']) ||
+            (float) $price['value'] < 0 ||
+            ($price['currency'] ?? '') !== 'USD'
+        ) {
+            return new WP_Error(
+                'tcs_ebay_variation_price',
+                'Variation price is invalid.'
+            );
+        }
+
+        $amount = (float) $price['value'];
+
+        if ($lowest_price === null || $amount < $lowest_price) {
+            $lowest_price = $amount;
+            $selected = $variation_id['browse_id'];
+        }
+    }
+
+    if ($selected === null) {
+        return new WP_Error(
+            'tcs_ebay_group_unavailable',
+            'No available listing variations were found.'
+        );
+    }
+
+    // Retrieve full details using the existing item lookup.
+    $item = tcs_get_cached_ebay_item($selected, true);
+
+    if (is_wp_error($item)) {
+        return $item;
+    }
+
+    if (!tcs_ebay_variation_in_stock($item)) {
+        return new WP_Error(
+            'tcs_ebay_variation_unavailable',
+            'The selected variation is no longer available.'
+        );
+    }
+
+    return $item;
+}
+
+/**
  * Build a normalized inventory item using Browse API data.
  *
  * @return array|WP_Error
@@ -614,6 +800,30 @@ function tcs_normalize_graphql_inventory_item(
 ) {
     $item = tcs_get_cached_ebay_item($item_id, $force);
 
+    // Resolve multi-variation fixed-price listings.
+    if ($format === 'FIXED_PRICE') {
+    
+        if (
+            is_wp_error($item) &&
+            $item->get_error_code() === 'tcs_ebay_item_group'
+        ) {
+            $item = tcs_get_ebay_inventory_variation($item_id);
+    
+        } elseif (!is_wp_error($item)) {
+    
+            $returned_id = tcs_ebay_parse_lookup_id(
+                $item['itemId'] ?? ''
+            );
+    
+            if (
+                $returned_id &&
+                $returned_id['variation_id'] !== '0'
+            ) {
+                $item = tcs_get_ebay_inventory_variation($item_id);
+            }
+        }
+    }
+    
     if (is_wp_error($item)) {
         return $item;
     }
@@ -790,7 +1000,7 @@ function tcs_fetch_graphql_inventory(
         ];
     }
     
-    $key = 'tcs_ebay_graphql_inventory_v3_' . hash(
+    $key = 'tcs_ebay_graphql_inventory_v4_' . hash(
         'sha256',
         wp_json_encode([
             $scope,
