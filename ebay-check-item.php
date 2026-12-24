@@ -361,6 +361,8 @@ function handle_search_ebay_items() {
     }
 
     $results = [];
+    $image_fallback_count = 0;
+    $image_fallback_limit = 2;
 
     foreach ($body['itemSummaries'] ?? [] as $item) {
 
@@ -391,6 +393,21 @@ function handle_search_ebay_items() {
             $shipping_cost = (string)
                 $item['shippingOptions'][0]['shippingCost']['value'];
         }
+        
+        $image_url = tcs_ebay_get_image_url($item);
+
+        if (
+            $image_url === '' &&
+            $image_fallback_count < $image_fallback_limit
+        ) {
+            $image_fallback_count++;
+
+            $details = tcs_get_cached_ebay_item($lookup_id);
+
+            if (!is_wp_error($details)) {
+                $image_url = tcs_ebay_get_image_url($details);
+            }
+        }
 
         $results[] = [
             'item_id' => $legacy_item_id,
@@ -398,7 +415,7 @@ function handle_search_ebay_items() {
             'title'         => sanitize_text_field(
                 $item['title'] ?? 'Untitled item'
             ),
-            'image_url'     => tcs_ebay_get_image_url($item),
+            'image_url'     => $image_url,
             'item_url'      => esc_url_raw(
                 $item['itemWebUrl'] ?? ''
             ),
