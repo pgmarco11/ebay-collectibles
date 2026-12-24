@@ -39,6 +39,15 @@ class TCS_Ebay_Auction_Importer {
                 return true;
             }
 
+            $scope = tcs_ebay_inventory_scope('AUCTION');
+
+            if (($auctions['scope'] ?? '') !== $scope) {
+                return new WP_Error(
+                    'tcs_auction_scope_mismatch',
+                    'Auction inventory scope could not be verified.'
+                );
+            }
+            
             // Get all existing auction posts under "Auctions" category
             $existing_posts = get_posts([
                 'post_type' => 'post',
@@ -326,60 +335,68 @@ class TCS_Ebay_Auction_Importer {
             return true;
         }
 
-        // Delete posts for auctions no longer active.
-        foreach ($existing_item_ids as $item_id => $post_id) {
-            if (!in_array($item_id, $current_item_ids)) {
-                $attachments = get_attached_media('', $post_id);
-
-                foreach ($attachments as $attachment) {
-                    wp_delete_attachment($attachment->ID, true);
-                }
-
-                wp_delete_post($post_id, true);
-
-                error_log(
-                    "Deleted post ID $post_id for inactive eBay item $item_id"
-                );
-            }
+        // Ensure cleanup cannot permanently delete posts.
+        if (!defined('EMPTY_TRASH_DAYS') || EMPTY_TRASH_DAYS <= 0) {
+            return new WP_Error(
+                'tcs_ebay_trash_disabled',
+                'Cleanup aborted because WordPress trash is disabled.'
+            );
         }
 
-        // Delete expired auction posts under "Auctions" category
-        $expired_posts = get_posts([
-                'post_type' => 'post',
-                'post_status' => 'publish',
-                'numberposts' => -1,
-                'meta_query' => [
-                    [
-                        'key' => 'ebay_end_date',
-                        'compare' => 'EXISTS',
-                    ]
+        // Retrieve only posts belonging to this inventory scope.
+        $cleanup_posts = get_posts([
+            'post_type' => 'post',
+            'post_status' => 'publish',
+            'numberposts' => -1,
+            'fields' => 'ids',
+            'meta_query' => [
+                [
+                    'key' => '_tcs_ebay_inventory_scope',
+                    'value' => $scope,
+                    'compare' => '=',
                 ],
-                'tax_query' => [
-                    [
-                        'taxonomy' => 'category',
-                        'field' => 'term_id',
-                        'terms' => $parent_cat_id,
-                        'include_children' => true, // Include all Auctions subcategories.
-                    ]
-                ]
+                [
+                    'key' => 'ebay_item_id',
+                    'compare' => 'EXISTS',
+                ],
+            ],
         ]);
 
-        foreach ($expired_posts as $post) {
-            $end_date_str = get_post_meta($post->ID, 'ebay_end_date', true);
-            if ($end_date_str) {
-                $end_date = strtotime($end_date_str);
-                if ($end_date && time() > $end_date) {
-                    // Delete attachments
-                    $attachments = get_attached_media('', $post->ID);
-                    foreach ($attachments as $attachment) {
-                            wp_delete_attachment($attachment->ID, true);
-                    }
-                    // Delete post
-                    wp_delete_post($post->ID, true);
-                    error_log("Deleted expired auction post ID {$post->ID} with end date $end_date_str");
-                }
+        $current_item_ids = array_map('strval', $current_item_ids);
+
+        foreach ($cleanup_posts as $post_id) {
+            $post_scope = get_post_meta(
+                $post_id,
+                '_tcs_ebay_inventory_scope',
+                true
+            );
+
+            if ($post_scope !== $scope) {
+                continue;
             }
+
+            $item_id = (string) get_post_meta(
+                $post_id,
+                'ebay_item_id',
+                true
+            );
+
+            if (empty($item_id) || in_array($item_id, $current_item_ids, true)) {
+                continue;
+            }
+
+            if (!wp_trash_post($post_id) || get_post_status($post_id) !== 'trash') {
+                return new WP_Error(
+                    'tcs_auction_cleanup_failed',
+                    "Failed to trash auction post ID $post_id."
+                );
+            }
+
+            error_log(
+                "Trashed post ID $post_id for inactive eBay item $item_id"
+            );
         }
+
         return true;
     }
 

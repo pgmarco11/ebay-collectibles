@@ -22,6 +22,15 @@ class TCS_Ebay_Buy_Now_Importer {
                 return true;
             }
 
+            $scope = tcs_ebay_inventory_scope('FIXED_PRICE');
+
+            if (($items['scope'] ?? '') !== $scope) {
+                return new WP_Error(
+                    'tcs_bin_scope_mismatch',
+                    'Buy It Now inventory scope could not be verified.'
+                );
+            }
+
             /*
             * Ensure we use the TOP-LEVEL Collectibles category.
             *
@@ -317,25 +326,72 @@ class TCS_Ebay_Buy_Now_Importer {
             'itemId'
         );
 
+        // Ensure cleanup cannot permanently delete posts.
+        if (!defined('EMPTY_TRASH_DAYS') || EMPTY_TRASH_DAYS <= 0) {
+            return new WP_Error(
+                'tcs_ebay_trash_disabled',
+                'Cleanup aborted because WordPress trash is disabled.'
+            );
+        }
+
         $existing_buy_now_posts = get_posts([
-            'post_type'  => 'post',
+            'post_type' => 'post',
+            'post_status' => 'publish',
             'numberposts' => -1,
             'meta_query' => [
                 [
-                    'key'     => 'is_buy_it_now',
-                    'value'   => true,
+                    'key' => '_tcs_ebay_inventory_scope',
+                    'value' => $scope,
                     'compare' => '=',
+                ],
+                [
+                    'key' => 'ebay_item_id',
+                    'compare' => 'EXISTS',
                 ],
             ],
         ]);
 
+        $current_item_ids = array_map('strval', $current_item_ids);
+
         foreach ($existing_buy_now_posts as $existing_post) {
-            $existing_item_id = get_post_meta($existing_post->ID, 'ebay_item_id', true);
-            if (!in_array($existing_item_id, $current_item_ids)) {
-                wp_trash_post($existing_post->ID);
-                error_log("Trashed outdated Buy It Now post ID {$existing_post->ID} (eBay ID: $existing_item_id)");
-                $trashed_count++;
+            $post_scope = get_post_meta(
+                $existing_post->ID,
+                '_tcs_ebay_inventory_scope',
+                true
+            );
+
+            if ($post_scope !== $scope) {
+                continue;
             }
+
+            $existing_item_id = (string) get_post_meta(
+                $existing_post->ID,
+                'ebay_item_id',
+                true
+            );
+
+            if (
+                empty($existing_item_id) ||
+                in_array($existing_item_id, $current_item_ids, true)
+            ) {
+                continue;
+            }
+
+            if (
+                !wp_trash_post($existing_post->ID) ||
+                get_post_status($existing_post->ID) !== 'trash'
+            ) {
+                return new WP_Error(
+                    'tcs_bin_cleanup_failed',
+                    "Failed to trash Buy It Now post ID {$existing_post->ID}."
+                );
+            }
+
+            error_log(
+                "Trashed outdated Buy It Now post ID {$existing_post->ID} (eBay ID: $existing_item_id)"
+            );
+
+            $trashed_count++;
         }
 
         // Display results

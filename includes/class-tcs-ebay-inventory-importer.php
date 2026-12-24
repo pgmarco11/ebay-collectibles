@@ -158,7 +158,10 @@ class TCS_Ebay_Inventory_Importer {
         $trashed_count = 0;
     
         foreach ($posts as $post_id) {
-            if (!wp_trash_post($post_id)) {
+            if (
+                !wp_trash_post($post_id) ||
+                get_post_status($post_id) !== 'trash'
+            ) {
                 return new WP_Error(
                     'tcs_ebay_empty_cleanup_failed',
                     'Inventory cleanup did not finish successfully.'
