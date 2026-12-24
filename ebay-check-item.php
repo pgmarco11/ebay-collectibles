@@ -583,8 +583,8 @@ function handle_get_ebay_item_details() {
     if ($item_url !== '') {
         $output .= '<li class="pt-2"><strong>eBay Link:</strong> ' .
             '<a href="' . esc_url($item_url) . '" ' .
-            'target="_blank" rel="noopener">' .
-            esc_html($item_url) .
+            'target="_blank" rel="noopener noreferrer">' .
+            'View on eBay' .
             '</a></li>';
     }
     
