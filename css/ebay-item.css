@@ -451,6 +451,10 @@
     margin-top: 2rem;
 }
 
+#ebay-item-container #item-details p {
+    color: white;
+}
+
 #ebay-item-container .ebay-item-card {
     max-width: none;
     margin: 0;
