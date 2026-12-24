@@ -254,6 +254,40 @@ function tcs_ebay_seller_auth_key(
 }
 
 /**
+ * Retrieve the configured and verified seller account identifier.
+ */
+function tcs_ebay_seller_account_id(
+    $environment = 'production'
+) {
+    global $env_ebay;
+
+    if ($environment !== 'production') {
+        return '';
+    }
+
+    $account_id = trim(
+        $env_ebay['EBAY_SELLER_ACCOUNT_ID'] ?? ''
+    );
+
+    $fingerprint = trim(
+        $env_ebay['EBAY_SELLER_AUTH_FINGERPRINT'] ?? ''
+    );
+
+    if (
+        $account_id === '' ||
+        $fingerprint === '' ||
+        !hash_equals(
+            $fingerprint,
+            tcs_ebay_seller_auth_key($environment)
+        )
+    ) {
+        return '';
+    }
+
+    return $account_id;
+}
+
+/**
  * Retrieve and cache an OAuth user access token
  * for authenticated eBay seller GraphQL requests.
  *

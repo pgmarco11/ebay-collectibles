@@ -41,7 +41,10 @@ class TCS_Ebay_Auction_Importer {
 
             $scope = tcs_ebay_inventory_scope('AUCTION');
 
-            if (($auctions['scope'] ?? '') !== $scope) {
+            if (
+                $scope === '' ||
+                ($auctions['scope'] ?? '') !== $scope
+            ) {
                 return new WP_Error(
                     'tcs_auction_scope_mismatch',
                     'Auction inventory scope could not be verified.'

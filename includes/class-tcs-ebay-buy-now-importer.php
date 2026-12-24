@@ -24,7 +24,10 @@ class TCS_Ebay_Buy_Now_Importer {
 
             $scope = tcs_ebay_inventory_scope('FIXED_PRICE');
 
-            if (($items['scope'] ?? '') !== $scope) {
+            if (
+                $scope === '' ||
+                ($items['scope'] ?? '') !== $scope
+            ) {
                 return new WP_Error(
                     'tcs_bin_scope_mismatch',
                     'Buy It Now inventory scope could not be verified.'

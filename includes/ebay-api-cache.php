@@ -588,11 +588,17 @@ GRAPHQL;
 function tcs_ebay_inventory_scope($format) {
     $environment = tcs_ebay_graphql_environment();
 
+    $seller_id = tcs_ebay_seller_account_id($environment);
+
+    if ($seller_id === '') {
+        return '';
+    }
+
     return hash('sha256', wp_json_encode([
         $environment,
         'EBAY_US',
         $format,
-        tcs_ebay_seller_auth_key($environment),
+        $seller_id,
     ]));
 }
 
@@ -777,7 +783,20 @@ function tcs_fetch_graphql_inventory(
 
     $scope = tcs_ebay_inventory_scope($format);
 
-    $key = 'tcs_ebay_graphql_inventory_v2_' . $scope;
+    if ($scope === '') {
+        return [
+            'error' =>
+                'eBay seller ownership could not be verified.'
+        ];
+    }
+    
+    $key = 'tcs_ebay_graphql_inventory_v3_' . hash(
+        'sha256',
+        wp_json_encode([
+            $scope,
+            tcs_ebay_seller_auth_key($environment),
+        ])
+    );
 
     if (!$force) {
         $cached = get_transient($key);

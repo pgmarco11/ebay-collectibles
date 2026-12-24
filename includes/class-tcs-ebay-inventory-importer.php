@@ -67,6 +67,7 @@ class TCS_Ebay_Inventory_Importer {
                     isset($items['error']) ||
                     !isset($items['items'], $items['scope']) ||
                     !is_array($items['items']) ||
+                    $scope === '' ||
                     $items['scope'] !== $scope
                 ) {
                     $error = new WP_Error(
