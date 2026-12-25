@@ -200,42 +200,6 @@ function render_ebay_item_form($atts = []) {
 
     </section>
 
-    <?php if (!$search_only) : ?>
-
-        <script>
-            document.addEventListener('DOMContentLoaded', function() {
-
-                const params = new URLSearchParams(
-                    window.location.search
-                );
-
-                const itemId = params.get('item_id');
-
-                if (
-                    !itemId ||
-                    !/^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/.test(itemId)
-                ) {
-                    return;
-                }
-
-                const input = document.querySelector('#ebay-item-id');
-                const form = document.querySelector('#ebay-item-form');
-
-                if (input && form) {
-
-                    input.value = itemId;
-
-                    setTimeout(function() {
-                        form.requestSubmit();
-                    }, 300);
-
-                }
-
-            });
-        </script>
-
-    <?php endif; ?>
-
     <?php
 
     return ob_get_clean();
