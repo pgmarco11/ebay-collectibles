@@ -8,6 +8,7 @@ jQuery(function ($) {
     const $itemForm      = $('#ebay-item-form');
     const $itemInput     = $('#ebay-item-id');
     const $itemDetails   = $('#item-details');
+    const $container     = $('#ebay-item-container');
 
     function createResultCard(item) {
         const $card = $('<article>', {
@@ -175,16 +176,38 @@ jQuery(function ($) {
             class: 'ebay-search-result-actions'
         });
     
-        $('<button>', {
-            type: 'button',
-            class: 'use-ebay-item',
-            text: 'Use This Item',
-            'data-item-id': item.lookup_id || item.item_id,
-            'aria-label': 'Use Item ID ' +
-                item.item_id +
-                ' for ' +
-                item.title
-        }).appendTo($actions);
+        if ($itemForm.length) {
+
+            $('<button>', {
+                type: 'button',
+                class: 'use-ebay-item',
+                text: 'Use This Item',
+                'data-item-id': item.lookup_id || item.item_id,
+                'aria-label': 'Use Item ID ' +
+                    item.item_id +
+                    ' for ' +
+                    item.title
+            }).appendTo($actions);
+        
+        } else if ($container.attr('data-tools-url')) {
+        
+            const detailsUrl = new URL(
+                $container.attr('data-tools-url'),
+                window.location.origin
+            );
+        
+            detailsUrl.searchParams.set(
+                'item_id',
+                item.lookup_id || item.item_id
+            );
+        
+            $('<a>', {
+                class: 'view-ebay-item',
+                href: detailsUrl.toString(),
+                text: 'Check Item',
+                'aria-label': 'Check item details for ' + item.title
+            }).appendTo($actions);
+        }
     
         if (item.item_url) {
             $('<a>', {
@@ -379,65 +402,81 @@ jQuery(function ($) {
         }
     );
 
-    $itemForm.on('submit', function (event) {
-        event.preventDefault();
+    if ($itemForm.length) {
 
-        const itemId = $.trim($itemInput.val());
+        $itemForm.on('submit', function (event) {
+            event.preventDefault();
 
-        if (!/^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/.test(itemId)) {
-            $itemDetails.html(
-                '<p class="error">' +
-                'Please enter a valid eBay item ID.' +
-                '</p>'
-            );
-            return;
-        }
+            const itemId = $.trim($itemInput.val());
 
-        $('#check-item')
-            .prop('disabled', true)
-            .text('Checking...');
-
-        $itemDetails.html(
-            '<p>Loading item details...</p>'
-        );
-
-        $.get(
-            ebay_ajax_obj.ajax_url,
-            {
-                action: 'get_ebay_item_details',
-                item_id: itemId,
-                nonce: ebay_ajax_obj.nonce
-            }
-        )
-            .done(function (response) {
-                $itemDetails.html(response);
-                $(document).trigger('tcs:wishlist-refresh');
-            })
-            .fail(function () {
+            if (!/^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/.test(itemId)) {
                 $itemDetails.html(
                     '<p class="error">' +
-                    'The item details could not be loaded.' +
+                    'Please enter a valid eBay item ID.' +
                     '</p>'
                 );
-            })
-            .always(function () {
-                $('#check-item')
-                    .prop('disabled', false)
-                    .text('Check Item');
-            });
-    });
+                return;
+            }
+
+            $('#check-item')
+                .prop('disabled', true)
+                .text('Checking...');
+
+            $itemDetails.html(
+                '<p>Loading item details...</p>'
+            );
+
+            $.get(
+                ebay_ajax_obj.ajax_url,
+                {
+                    action: 'get_ebay_item_details',
+                    item_id: itemId,
+                    nonce: ebay_ajax_obj.nonce
+                }
+            )
+                .done(function (response) {
+                    $itemDetails.html(response);
+                    $(document).trigger('tcs:wishlist-refresh');
+                })
+                .fail(function () {
+                    $itemDetails.html(
+                        '<p class="error">' +
+                        'The item details could not be loaded.' +
+                        '</p>'
+                    );
+                })
+                .always(function () {
+                    $('#check-item')
+                        .prop('disabled', false)
+                        .text('Check Item');
+                });
+        });
+
+    }
+
     // The existing item-ID flow takes precedence over a title search.
     const toolsParams = new URLSearchParams(window.location.search);
     const requestedItemId = (toolsParams.get('item_id') || '').trim();
-    const requestedSearch = (toolsParams.get('search_query') || '').trim();
+    const requestedSearch = (
+            $container.attr('data-initial-query') ||
+            toolsParams.get('search_query') ||
+            ''
+        ).trim();
 
-    if (
-        !/^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/.test(requestedItemId) &&
-        requestedSearch &&
-        $searchForm.length
-    ) {
+    const hasValidItemId =
+        /^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/
+            .test(requestedItemId);
+    
+    if (hasValidItemId && $itemForm.length) {
+    
+        $itemInput.val(requestedItemId);
+        $itemForm.trigger('submit');
+    
+    } else if (requestedSearch && $searchForm.length) {
+    
         $searchInput.val(requestedSearch);
         $searchForm.trigger('submit');
+    
     }
 });
 

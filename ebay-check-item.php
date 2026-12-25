@@ -2,18 +2,42 @@
 
 add_shortcode('ebay_item_form', 'render_ebay_item_form');
 
-function render_ebay_item_form() {
+function render_ebay_item_form($atts = []) {
+    $atts = shortcode_atts([
+        'mode' => 'tool',
+    ], $atts, 'ebay_item_form');
+
+    $search_only = $atts['mode'] === 'search';
+
     ob_start();
     ?>
-    <section id="ebay-item-container" aria-labelledby="ebay-tool-heading">
-        <header class="ebay-tool-header">
-            <p class="ebay-tool-eyebrow">CollectibleSpot Marketplace Tool</p>
-            <h1 id="ebay-tool-heading">Find an eBay Item</h1>
-            <p class="ebay-tool-intro">
-                Search active eBay listings, choose the correct item, and inspect
-                its complete listing details.
-            </p>
-        </header>
+    <section
+            id="ebay-item-container"
+            aria-labelledby="ebay-tool-heading"
+            data-initial-query="<?php echo esc_attr(
+                $search_only ? get_search_query(false) : ''
+            ); ?>"
+            data-tools-url="<?php echo esc_url(
+                home_url('/tools/')
+            ); ?>"
+        >
+
+        <?php if ($search_only) : ?>
+
+        <h2 id="ebay-tool-heading">Live eBay Listings</h2>
+
+        <?php else : ?>
+        
+            <header class="ebay-tool-header">
+                <p class="ebay-tool-eyebrow">CollectibleSpot Marketplace Tool</p>
+                <h1 id="ebay-tool-heading">Find an eBay Item</h1>
+                <p class="ebay-tool-intro">
+                        Search active eBay listings, choose the correct item, and inspect
+                        its complete listing details.
+                </p>
+            </header>
+
+        <?php endif; ?>
 
         <div class="ebay-tool-panel ebay-search-section">
             <div class="ebay-panel-heading">
@@ -67,44 +91,49 @@ function render_ebay_item_form() {
             </p>
         </div>
 
-        <div class="ebay-tool-divider">
-            <span>or enter an ID directly</span>
-        </div>
+        <?php if (!$search_only) : ?>
 
-        <div class="ebay-tool-panel ebay-check-section">
-            <div class="ebay-panel-heading">
-                <span class="ebay-step-number" aria-hidden="true">2</span>
-
-                <div>
-                    <h2>Check Item ID</h2>
-                    <p>Select a search result above or enter an eBay Item ID.</p>
-                </div>
+            <div class="ebay-tool-divider">
+                <span>or enter an ID directly</span>
             </div>
 
-            <form id="ebay-item-form">
-                <label class="screen-reader-text" for="ebay-item-id">
-                    eBay Item ID
-                </label>
+            <div class="ebay-tool-panel ebay-check-section">
+                <div class="ebay-panel-heading">
+                    <span class="ebay-step-number" aria-hidden="true">2</span>
 
-                <input
-                    type="text"
-                    id="ebay-item-id"
-                    name="item_id"
-                    pattern="(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})"
-                    placeholder="Enter eBay Item ID"
-                    required
-                >
+                    <div>
+                        <h2>Check Item ID</h2>
+                        <p>Select a search result above or enter an eBay Item ID.</p>
+                    </div>
+                </div>
 
-                <button type="submit" id="check-item">
-                    Check Item
-                </button>
-            </form>
-        </div>
+                <form id="ebay-item-form">
+                    <label class="screen-reader-text" for="ebay-item-id">
+                        eBay Item ID
+                    </label>
 
-        <div
-            id="item-details"
-            aria-live="polite"
-        ></div>
+                    <input
+                        type="text"
+                        id="ebay-item-id"
+                        name="item_id"
+                        pattern="(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})"
+                        placeholder="Enter eBay Item ID"
+                        required
+                    >
+
+                    <button type="submit" id="check-item">
+                        Check Item
+                    </button>
+                </form>
+            </div>
+
+            <div
+                id="item-details"
+                aria-live="polite"
+            ></div>
+
+        <?php endif; ?>
+
     </section>
 
     <script>
