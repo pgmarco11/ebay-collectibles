@@ -3,73 +3,112 @@
 add_shortcode('ebay_item_form', 'render_ebay_item_form');
 
 function render_ebay_item_form($atts = []) {
+
     $atts = shortcode_atts([
         'mode' => 'tool',
     ], $atts, 'ebay_item_form');
 
     $search_only = $atts['mode'] === 'search';
 
+    $initial_query = $search_only
+        ? get_search_query(false)
+        : '';
+
     ob_start();
     ?>
+
     <section
-            id="ebay-item-container"
-            aria-labelledby="ebay-tool-heading"
-            data-initial-query="<?php echo esc_attr(
-                $search_only ? get_search_query(false) : ''
-            ); ?>"
-            data-tools-url="<?php echo esc_url(
-                home_url('/tools/')
-            ); ?>"
-        >
+        id="ebay-item-container"
+        class="<?php echo $search_only
+            ? 'ebay-item-container--search'
+            : ''; ?>"
+        aria-labelledby="ebay-tool-heading"
+        data-initial-query="<?php echo esc_attr($initial_query); ?>"
+        data-tools-url="<?php echo esc_url(home_url('/tools/')); ?>"
+    >
 
         <?php if ($search_only) : ?>
 
-            <h2 id="ebay-tool-heading">Live eBay Listings</h2>
+            <h2 id="ebay-tool-heading">
+                Live eBay Listings
+            </h2>
 
         <?php else : ?>
-        
+
             <header class="ebay-tool-header">
-                <p class="ebay-tool-eyebrow">CollectibleSpot Marketplace Tool</p>
-                <h1 id="ebay-tool-heading">Find an eBay Item</h1>
-                <p class="ebay-tool-intro">
-                        Search active eBay listings, choose the correct item, and inspect
-                        its complete listing details.
+
+                <p class="ebay-tool-eyebrow">
+                    CollectibleSpot Marketplace Tool
                 </p>
+
+                <h1 id="ebay-tool-heading">
+                    Find an eBay Item
+                </h1>
+
+                <p class="ebay-tool-intro">
+                    Search active eBay listings, choose the correct
+                    item, and inspect its complete listing details.
+                </p>
+
             </header>
 
         <?php endif; ?>
 
         <div class="ebay-tool-panel ebay-search-section">
-            <div class="ebay-panel-heading">
-                <span class="ebay-step-number" aria-hidden="true">1</span>
 
-                <div>
-                    <h2>Search eBay</h2>
-                    <p>Enter an item title, model number, or identifying keywords.</p>
+            <?php if (!$search_only) : ?>
+
+                <div class="ebay-panel-heading">
+
+                    <span
+                        class="ebay-step-number"
+                        aria-hidden="true"
+                    >1</span>
+
+                    <div>
+                        <h2>Search eBay</h2>
+
+                        <p>
+                            Enter an item title, model number,
+                            or identifying keywords.
+                        </p>
+                    </div>
+
                 </div>
-            </div>
+
+            <?php endif; ?>
 
             <form id="ebay-title-search-form">
+
                 <label for="ebay-title-search">
-                    Item title or keywords
+                    <?php echo $search_only
+                        ? 'Refine eBay results'
+                        : 'Item title or keywords'; ?>
                 </label>
 
                 <div class="ebay-search-controls">
+
                     <input
                         type="search"
                         id="ebay-title-search"
                         name="search_query"
-                        placeholder="Example: 1988 Tiger Electronics Mega Man 2"
+                        value="<?php echo esc_attr($initial_query); ?>"
+                        placeholder="Search eBay listings"
                         minlength="3"
                         autocomplete="off"
                         enterkeyhint="search"
                         required
                     >
 
-                    <button type="submit" id="search-ebay">
+                    <button
+                        type="submit"
+                        id="search-ebay"
+                    >
                         Search eBay
                     </button>
+
                 </div>
+
             </form>
 
             <div
@@ -82,13 +121,19 @@ function render_ebay_item_form($atts = []) {
             <div id="ebay-search-results"></div>
 
             <p class="ebay-load-more-row">
+
                 <button
                     type="button"
                     id="ebay-load-more"
+                    aria-controls="ebay-search-results"
                     hidden
                     disabled
-                >Load more</button>
+                >
+                    Load more
+                </button>
+
             </p>
+
         </div>
 
         <?php if (!$search_only) : ?>
@@ -98,17 +143,31 @@ function render_ebay_item_form($atts = []) {
             </div>
 
             <div class="ebay-tool-panel ebay-check-section">
+
                 <div class="ebay-panel-heading">
-                    <span class="ebay-step-number" aria-hidden="true">2</span>
+
+                    <span
+                        class="ebay-step-number"
+                        aria-hidden="true"
+                    >2</span>
 
                     <div>
                         <h2>Check Item ID</h2>
-                        <p>Select a search result above or enter an eBay Item ID.</p>
+
+                        <p>
+                            Select a search result above
+                            or enter an eBay Item ID.
+                        </p>
                     </div>
+
                 </div>
 
                 <form id="ebay-item-form">
-                    <label class="screen-reader-text" for="ebay-item-id">
+
+                    <label
+                        class="screen-reader-text"
+                        for="ebay-item-id"
+                    >
                         eBay Item ID
                     </label>
 
@@ -121,10 +180,15 @@ function render_ebay_item_form($atts = []) {
                         required
                     >
 
-                    <button type="submit" id="check-item">
+                    <button
+                        type="submit"
+                        id="check-item"
+                    >
                         Check Item
                     </button>
+
                 </form>
+
             </div>
 
             <div
@@ -136,30 +200,42 @@ function render_ebay_item_form($atts = []) {
 
     </section>
 
-    <script>
-        document.addEventListener('DOMContentLoaded', function() {
-            const params = new URLSearchParams(window.location.search);
-            const itemId = params.get('item_id');
+    <?php if (!$search_only) : ?>
 
-            if (
-                !itemId ||
-                !/^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/.test(itemId)
-            ) {
-                return;
-            }
+        <script>
+            document.addEventListener('DOMContentLoaded', function() {
 
-            const input = document.querySelector('#ebay-item-id');
-            const form  = document.querySelector('#ebay-item-form');
+                const params = new URLSearchParams(
+                    window.location.search
+                );
 
-            if (input && form) {
-                input.value = itemId;
+                const itemId = params.get('item_id');
 
-                setTimeout(function() {
-                    form.requestSubmit();
-                }, 300);
-            }
-        });
-    </script>
+                if (
+                    !itemId ||
+                    !/^(?:[0-9]{9,20}|v1\|[0-9]{9,20}\|[0-9]{1,20})$/.test(itemId)
+                ) {
+                    return;
+                }
+
+                const input = document.querySelector('#ebay-item-id');
+                const form = document.querySelector('#ebay-item-form');
+
+                if (input && form) {
+
+                    input.value = itemId;
+
+                    setTimeout(function() {
+                        form.requestSubmit();
+                    }, 300);
+
+                }
+
+            });
+        </script>
+
+    <?php endif; ?>
+
     <?php
 
     return ob_get_clean();

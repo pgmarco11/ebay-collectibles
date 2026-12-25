@@ -202,7 +202,7 @@ jQuery(function ($) {
             );
         
             $('<a>', {
-                class: 'view-ebay-item',
+                class: 'view-ebay-item check-ebay-details',
                 href: detailsUrl.toString(),
                 text: 'Check Item',
                 'aria-label': 'Check item details for ' + item.title
