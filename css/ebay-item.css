@@ -19,6 +19,7 @@
     width: min(100%, 1200px);
     margin: 0 auto;
     padding: clamp(1rem, 3vw, 2.5rem);
+    padding-top: 0;
     color: var(--ebay-black);
     font-family: "Lato", sans-serif;
     text-align: left;
@@ -69,6 +70,14 @@
     letter-spacing: 0.045em;
     line-height: 1;
     text-shadow: 3px 3px 0 var(--ebay-navy);
+    text-transform: uppercase;
+}
+#ebay-tool-heading {
+    color: var(--ebay-white);
+    font-family: "Bangers", cursive;
+    font-weight: 400;
+    letter-spacing: 0.045em;
+    line-height: 1;
     text-transform: uppercase;
 }
 

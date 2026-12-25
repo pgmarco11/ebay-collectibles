@@ -24,7 +24,7 @@ function render_ebay_item_form($atts = []) {
 
         <?php if ($search_only) : ?>
 
-        <h2 id="ebay-tool-heading">Live eBay Listings</h2>
+            <h2 id="ebay-tool-heading">Live eBay Listings</h2>
 
         <?php else : ?>
         
